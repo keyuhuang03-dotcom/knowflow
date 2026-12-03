@@ -57,3 +57,7 @@ npm run dev
 文档按一期事实维护，功能规则写 PRD、证据与限制写 current-status；不新增重复说明。保留用户修改，禁止 reset/clean、清库 seed 或无差别提交。正式配置、数据库/WAL、上传与 Skill 个人记录不入 Git。
 
 生产流程见 [部署说明](aliyun-deployment.md)。本地二期暂缓，不安装其依赖、不运行其迁移或后台、不将二期数据导入一期。文档整理和推送不是网站发布。
+
+## W2 共享候选契约
+
+双端工程引用 [d2eb08a 固定版本](https://github.com/keyuhuang03-dotcom/Knowflow-Android/tree/d2eb08ac15b510897179f142c1cc03fc179ea257/docs/w2-design)。以该目录为工程维护入口，参赛资料保留评审存档。后端仅引用，契约更新由两位负责人共同评审。Android 仓的 w2 目录提供 Mock、合成图片、隔离环境模板和验收清单。后端负责持久化、文件核验、账号授权及 Worker。stateVersion 仍待联合批准。
