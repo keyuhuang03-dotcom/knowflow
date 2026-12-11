@@ -1,0 +1,2 @@
+20261208120000_w2_seven_tables/migration.sql -text whitespace=cr-at-eol,-blank-at-eof
+20261210000000_w2_r1_batch_attachment_v2/migration.sql -text whitespace=cr-at-eol,-blank-at-eof

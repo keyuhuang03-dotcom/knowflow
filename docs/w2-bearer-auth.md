@@ -19,12 +19,20 @@ registration. Bringing a pre-existing identity into V1.1 requires an explicit
 approved Account-to-User binding. The application never infers that binding
 from a username or display name.
 
-The additive auth migration is for review. RC-final.3's future R1 chain also
-defines Account and AccountSession. Reconcile those table definitions and
-migration history before any approved deployment. Keep the existing W1
-migration files and fixed RC-final.3 artifacts intact.
-
-From app/, run `node --import tsx --test tests/auth.test.ts tests/auth-v1.test.ts`.
+The fixed RC-final.3 `20261208120000_w2_seven_tables` migration is the sole owner
+of Account and AccountSession. The branch carries its original bytes and the
+fixed R1 follow-up `20261210000000_w2_r1_batch_attachment_v2`. Git preserves
+the bytes of both files across platforms. The later
+`20261211120000_w2_auth_attempt_window` migration creates only the limiter table.
+The previous unmerged draft migration `20261211090000_w2_auth` was superseded.
+If that draft appears in any migration ledger, stop and reconcile that database
+before using this chain.
+From app/, run `node --import tsx --test tests/auth.test.ts tests/auth-v1.test.ts tests/w2-auth-migrations.test.ts`.
 The V1.1 test creates a fresh temporary SQLite file and checks rollback on
 duplicate registration, account binding, the rate limiter, session expiration,
 concurrent revocation, legacy password upgrade, and W1 Cookie compatibility.
+
+The migration test checks fresh, W1-upgrade, and prior-R1 databases. It verifies
+fixed-file checksums, preservation of account and revocation rows, schema convergence,
+foreign keys, integrity, and no pending steps on a second pass. Its fixture ledger
+is only for the SQL-level test.

@@ -23,12 +23,12 @@ test("V1.1 authentication with isolated SQLite", async () => {
   const w1 = await import("../src/app/api/auth/login/route");
   const { requestSession } = await import("../src/lib/auth");
   try {
-    await prisma.$executeRawUnsafe(`
-      CREATE TABLE User (id TEXT PRIMARY KEY, name TEXT NOT NULL,
-        examDate DATETIME NOT NULL, createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
-    const sql = await readFile(new URL("../prisma/migrations/20261211090000_w2_auth/migration.sql", import.meta.url), "utf8");
-    for (const statement of sql.split(";").map(sql => sql.trim()).filter(Boolean)) {
-      await prisma.$executeRawUnsafe(statement);
+    for (const name of ["20260730142552_init", "20261208120000_w2_seven_tables",
+      "20261210000000_w2_r1_batch_attachment_v2", "20261211120000_w2_auth_attempt_window"]) {
+      const sql = await readFile(new URL(`../prisma/migrations/${name}/migration.sql`, import.meta.url), "utf8");
+      for (const statement of sql.split(";").map(sql => sql.trim()).filter(Boolean)) {
+        await prisma.$executeRawUnsafe(statement);
+      }
     }
 
     const make = (method: string, path: string, headers: HeadersInit = {}, body?: unknown) =>
