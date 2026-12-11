@@ -13,6 +13,7 @@ model User {
   examDate  DateTime @default(now())
   createdAt DateTime @default(now())
   sessions  StudySession[]
+  account   Account?
   tasks     Task[]
 }
 
@@ -224,4 +225,36 @@ model CatalogJob {
   updatedAt      DateTime @updatedAt
   @@index([status, availableAt])
   @@index([subjectId, part, createdAt])
+}
+
+
+model Account {
+  id           String           @id @default(uuid())
+  userId       String           @unique
+  loginName    String           @unique
+  passwordHash String
+  disabledAt   DateTime?
+  createdAt    DateTime         @default(now())
+  user         User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  sessions     AccountSession[]
+}
+
+model AccountSession {
+  id        String    @id @default(uuid())
+  accountId String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  account   Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, expiresAt])
+}
+
+model AuthAttemptWindow {
+  key       String @id
+  expiresMs BigInt
+  count     Int
+
+  @@index([expiresMs])
 }
