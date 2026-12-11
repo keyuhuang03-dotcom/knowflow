@@ -1,10 +1,9 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
-import { SESSION_COOKIE } from "./auth";
+import { ACCOUNT_SESSION_COOKIE as cookieName, SESSION_COOKIE } from "./auth";
 import { prisma } from "./prisma";
 import { BodyReadTimedOut, BodyTooLarge, readBounded } from "./request-guard";
 
-const cookieName = "knowflow_v1_session";
 const asciiLogin = /^[A-Za-z0-9_.-]{3,32}$(?![\s\S])/;
 const resourceId = /^[A-Za-z0-9_-]{1,128}$/;
 const responseHeaders = { "Cache-Control": "private, no-store" };
@@ -228,11 +227,37 @@ function authenticate(req: Request, channel: Channel) {
 export const login = (req: Request) => authenticate(req, "bearer");
 export const loginWeb = (req: Request) => authenticate(req, "cookie");
 
+export function hasV1Credential(req: Request) {
+  return req.headers.has("authorization") || cookieValues(req, cookieName).length > 0;
+}
+
+export function withAccountAccess<T extends unknown[]>(
+  legacy: (req: Request, ...args: T) => Promise<Response>,
+  owned: (req: Request, userId: string, ...args: T) => Promise<Response>,
+) {
+  return (req: Request, ...args: T) => {
+    if (!hasV1Credential(req)) return legacy(req, ...args);
+    return respond(async () => {
+      const { channel, row } = await current(req);
+      if (!["GET", "HEAD"].includes(req.method)) {
+        if (req.headers.get("x-expected-user-id") !== row.id) fail(401, "SESSION_INVALID");
+        if (channel === "cookie" &&
+            (!process.env.APP_ORIGIN?.startsWith("https://") ||
+             req.headers.get("origin") !== process.env.APP_ORIGIN)) fail(403, "ORIGIN_NOT_ALLOWED");
+      }
+      const response = await owned(req, row.id, ...args);
+      response.headers.set("Cache-Control", "private, no-store");
+      return response;
+    });
+  };
+}
+
 function credential(req: Request) {
   const authorization = req.headers.get("authorization");
   const cookie = cookieValues(req, cookieName);
-  if (cookie.length > 1 || (authorization !== null &&
-      (cookie.length || cookieValues(req, SESSION_COOKIE).length))) fail(401, "SESSION_INVALID");
+  const legacyCookie = cookieValues(req, SESSION_COOKIE);
+  if (cookie.length > 1 || (legacyCookie.length && (authorization !== null || cookie.length)) ||
+      (authorization !== null && cookie.length)) fail(401, "SESSION_INVALID");
   const channel = authorization !== null ? "bearer" : "cookie";
   const token = authorization !== null ? /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(authorization)?.[1] : cookie[0];
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) fail(401, "SESSION_INVALID");

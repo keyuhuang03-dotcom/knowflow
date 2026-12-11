@@ -49,7 +49,10 @@ test("all business API and uploaded-file exports carry independent access guards
   });
   for (const p of routes) {
     const source = readFileSync(p, "utf8"); assert.doesNotMatch(source, /export async function (GET|POST|PUT|PATCH|DELETE)/, p);
-    assert.match(source, /export const (GET|POST|PUT|PATCH|DELETE) = withAccess\(/, p);
+    const isDual = /^src\/app\/api\/mistakes\/(?:\[id\]\/)?route\.ts$/.test(p.replaceAll("\\", "/"));
+    assert.match(source, isDual
+      ? /export const (GET|POST|PUT|PATCH|DELETE) = withAccountAccess\(withAccess\(/
+      : /export const (GET|POST|PUT|PATCH|DELETE) = withAccess\(/, p);
   }
   assert.ok(routes.length > 20);
 });

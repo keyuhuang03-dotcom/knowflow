@@ -1,3 +1,5 @@
+import { withAccountAccess } from "@/lib/auth-v1";
+import { deleteOwned, getOwned, patchOwned } from "@/lib/account-mistakes";
 import { withAccess } from "@/lib/request-guard";
 import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
@@ -90,6 +92,6 @@ async function DELETEHandler(_req: Request, { params }: Context) {
   return NextResponse.json({ ok: true });
 }
 
-export const GET = withAccess(GETHandler);
-export const PATCH = withAccess(PATCHHandler);
-export const DELETE = withAccess(DELETEHandler);
+export const GET = withAccountAccess(withAccess(GETHandler), getOwned);
+export const PATCH = withAccountAccess(withAccess(PATCHHandler), patchOwned);
+export const DELETE = withAccountAccess(withAccess(DELETEHandler), deleteOwned);

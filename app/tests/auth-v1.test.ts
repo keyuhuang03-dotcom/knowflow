@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID, scryptSync } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { createHash, randomUUID, scryptSync } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -162,32 +162,100 @@ test("V1.1 authentication with isolated SQLite", async (t) => {
       assert.equal((await get((await retried.json()).data.accessToken)).status, 200);
     });
 
-    await t.test("real mistake route exposes the missing Bearer business ownership path", { todo: "Owner Bearer access must work before cross-account isolation can pass" }, async () => {
+    await t.test("real mistake list, read and writes isolate Bearer and Cookie users", async () => {
       const route = await import("../src/app/api/mistakes/[id]/route");
-      const row = await prisma.mistakeItem.create({ data: { title: "Fixture", content: "synthetic body" } });
-      const params = { params: Promise.resolve({ id: row.id }) };
-      const read = (headers: HeadersInit) => route.GET(make("GET", "/api/mistakes/" + row.id, headers), params);
-      const ownerResponse = await signup("business-owner", pass, { "x-knowflow-client-ip": "192.0.2.20" });
-      const otherResponse = await signup("business-other", pass, { "x-knowflow-client-ip": "192.0.2.20" });
-      assert.equal(ownerResponse.status, 201);
-      assert.equal(otherResponse.status, 201);
-      const owner = (await ownerResponse.json()).data.accessToken;
-      const other = (await otherResponse.json()).data.accessToken;
-      assert.equal((await get(owner)).status, 200);
-      assert.equal((await get(other)).status, 200);
-      const legacyRead = await read({ Cookie: oldCookie });
-      assert.equal(legacyRead.status, 200);
-      assert.equal((await legacyRead.json()).content, row.content);
-      const ownerRead = await read(bearer(owner));
-      const otherRead = await read(bearer(other));
-      assert.notEqual(otherRead.status, 200, "Different account received fixture");
-      assert.equal(ownerRead.status, 200, "Legacy route rejects the owner Bearer too; tenant isolation cannot be certified");
+      const collection = await import("../src/app/api/mistakes/route");
+      const signature = { "x-knowflow-client-ip": "192.0.2.20" };
+      const primary = await signup("business-owner", pass, signature);
+      const secondary = await signup("business-other", pass, signature);
+      assert.equal(primary.status, 201);
+      assert.equal(secondary.status, 201);
+      const owner = (await primary.json()).data;
+      const other = (await secondary.json()).data;
+      const mutationHeaders = (auth: typeof owner) => ({
+        ...bearer(auth.accessToken), "X-Expected-User-Id": auth.user.id,
+      });
+      const collectionPath = "/api/mistakes";
+      const create = (auth: typeof owner, title: string) => collection.POST(make("POST", collectionPath,
+        mutationHeaders(auth), { title, content: title + " body" }));
+      const mine = await create(owner, "owner-private");
+      const theirs = await create(other, "other-private");
+      assert.equal(mine.status, 201);
+      assert.equal(theirs.status, 201);
+      const row = await mine.json();
+      const otherRow = await theirs.json();
+      const where = { params: Promise.resolve({ id: row.id }) };
+      const path = collectionPath + "/" + row.id;
+      const read = (headers: HeadersInit = {}) => route.GET(make("GET", path, headers), where);
+      const legacyRow = await prisma.mistakeItem.create({ data: { title:"Legacy", content:"synthetic legacy" } });
+      const legacyRequest = (headers: HeadersInit) => route.GET(make("GET", collectionPath + "/" + legacyRow.id, headers),
+        { params: Promise.resolve({ id: legacyRow.id }) });
+      assert.equal((await legacyRequest({ Cookie:oldCookie })).status, 200);
+      assert.equal((await legacyRequest(bearer(owner.accessToken))).status, 404);
+      assert.equal((await read({ Cookie:oldCookie })).status, 404);
+      assert.equal((await read()).status, 401);
+      assert.equal((await read(bearer(owner.accessToken))).status, 200);
+      assert.equal((await read(bearer(other.accessToken))).status, 404);
+      assert.equal((await read({ ...bearer(owner.accessToken), Cookie:oldCookie })).status, 401);
+
+      const validCookie = await session.POST(make("POST", "/api/v1/auth/session", { Origin:process.env.APP_ORIGIN! },
+        { username:"business-owner", password:pass }));
+      assert.equal(validCookie.status, 200);
+      const ownCookie = validCookie.headers.get("Set-Cookie")!.split(";")[0];
+      assert.equal((await read({ Cookie:ownCookie })).status, 200);
+      assert.equal((await read({ Cookie:oldCookie + "; " + ownCookie })).status, 401);
+      assert.equal((await route.PATCH(make("PATCH", path, { Cookie:ownCookie, "X-Expected-User-Id":owner.user.id },
+        { title:"forged" }), where)).status, 403);
+      assert.equal((await route.PATCH(make("PATCH", path,
+        { ...mutationHeaders(other), "X-Expected-User-Id":owner.user.id }, { title:"spoofed" }), where)).status, 401);
+      assert.equal((await route.PATCH(make("PATCH", path, mutationHeaders(other), { title:"foreign" }), where)).status, 404);
+      assert.equal((await route.DELETE(make("DELETE", path, mutationHeaders(other)), where)).status, 404);
+      assert.equal((await route.PATCH(make("PATCH", path, mutationHeaders(owner), {
+        userWorkImageUrl:"/uploads/private-other.png", nodeIds:["unverified"], attachmentId:"unverified",
+      }), where)).status, 400);
+      const updated = await route.PATCH(make("PATCH", path, mutationHeaders(owner), { userNote:"owner edit" }), where);
+      assert.equal(updated.status, 200);
+      assert.equal((await updated.json()).userNote, "owner edit");
+      const otherList = await (await collection.GET(make("GET", collectionPath, bearer(other.accessToken)))).json();
+      assert.deepEqual(otherList.map((item: {id:string}) => item.id), [otherRow.id]);
+      const legacyList = await (await collection.GET(make("GET", collectionPath, { Cookie:oldCookie }))).json();
+      assert.ok(legacyList.some((item: {id:string}) => item.id === legacyRow.id));
+      assert.ok(!legacyList.some((item: {id:string}) => item.id === row.id || item.id === otherRow.id));
+
+      process.env.UPLOAD_ROOT = join(dir, "uploads");
+      await mkdir(process.env.UPLOAD_ROOT);
+      const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aIo0AAAAASUVORK5CYII=", "base64");
+      await writeFile(join(process.env.UPLOAD_ROOT, "private-other.png"), png);
+      const uploads = await import("../src/app/uploads/[filename]/route");
+      const imageWhere = { params:Promise.resolve({filename:"private-other.png"}) };
+      const legacyImage = await uploads.GET(make("GET", "/uploads/private-other.png", { Cookie:oldCookie }), imageWhere);
+      assert.equal(legacyImage.status, 200);
+      assert.deepEqual(Buffer.from(await legacyImage.arrayBuffer()), png);
+      assert.equal((await uploads.GET(make("GET", "/uploads/private-other.png",
+        { Cookie:oldCookie, ...bearer(owner.accessToken) }), imageWhere)).status, 401);
+      assert.equal((await uploads.GET(make("GET", "/uploads/private-other.png", bearer(owner.accessToken)),
+        { params:Promise.resolve({filename:"private-other.png"}) })).status, 401);
+      const related = await import("../src/app/api/mistakes/[id]/processing/route");
+      assert.equal((await related.GET(make("GET", path+"/processing", bearer(other.accessToken)), where)).status, 401);
+
+      const expiredResponse = await login("business-owner", pass, signature);
+      assert.equal(expiredResponse.status, 200);
+      const expired = (await expiredResponse.json()).data.accessToken;
+      const digest = createHash("sha256").update("bearer\0" + expired).digest("hex");
+      await prisma.$executeRaw`UPDATE AccountSession SET expiresAt=0 WHERE tokenHash=${digest}`;
+      assert.equal((await read(bearer(expired))).status, 401);
+      assert.equal((await revoke(owner.accessToken, owner.user.id)).status, 204);
+      assert.equal((await read(bearer(owner.accessToken))).status, 401);
+      assert.equal((await read(bearer(other.accessToken))).status, 404);
+      const deletion = await route.DELETE(make("DELETE", path,
+        { Cookie:ownCookie, Origin:process.env.APP_ORIGIN!, "X-Expected-User-Id":owner.user.id }), where);
+      assert.equal(deletion.status, 200);
+      assert.equal((await read({ Cookie:ownCookie })).status, 404);
     });
 
     const time = Date.now();
     const end = (Math.floor(time / 900000) + 1) * 900000;
     process.env.AUTH_TRUST_PROXY_IP = "true";
-    const { createHash } = await import("node:crypto");
     const limitKey = "login:ip:" + createHash("sha256").update("192.0.2.11").digest("hex");
     await prisma.$executeRaw`INSERT INTO AuthAttemptWindow (key,expiresMs,count) VALUES (${limitKey},${BigInt(end)},29)`;
     const rate = await Promise.all([

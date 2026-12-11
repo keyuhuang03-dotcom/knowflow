@@ -2,6 +2,7 @@ import { createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 const derive = promisify(scrypt);
 export const SESSION_COOKIE = "knowflow_session";
+export const ACCOUNT_SESSION_COOKIE = "knowflow_v1_session";
 export const SESSION_SECONDS = 60 * 60 * 24 * 7;
 export function authConfig() {
   const username = process.env.AUTH_USERNAME?.trim();
@@ -47,7 +48,11 @@ export function validSession(token: string | undefined, now = Date.now()) {
   } catch { return false; }
 }
 export function requestSession(req: Request) {
-  const token = (req.headers.get("cookie") || "").split(";").map(v => v.trim()).find(v => v.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
+  const cookies = (req.headers.get("cookie") || "").split(";").map(value => value.trim());
+  if (req.headers.has("authorization") || cookies.some(value => value.startsWith(ACCOUNT_SESSION_COOKIE + "="))) return false;
+  const legacy = cookies.filter(value => value.startsWith(SESSION_COOKIE + "="));
+  if (legacy.length !== 1) return false;
+  const token = legacy[0].slice(SESSION_COOKIE.length + 1);
   return validSession(token);
 }
 export function safeNext(value: unknown) {
