@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID, scryptSync } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-test("V1.1 authentication with isolated SQLite", async () => {
+test("V1.1 authentication with isolated SQLite", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "knowflow-v1-test-"));
   process.env.DATABASE_URL = "file:" + join(dir, "isolated.sqlite").replaceAll("\\", "/");
   process.env.W2_AUTH_PROFILE = "integration";
+  process.env.AUTH_TRUST_PROXY_IP = "true";
   process.env.APP_ORIGIN = "https://web.example.test";
   process.env.AUTH_USERNAME = "w1-owner";
   process.env.AUTH_SECRET = "synthetic-cookie-secret-for-test-only";
@@ -23,8 +24,9 @@ test("V1.1 authentication with isolated SQLite", async () => {
   const w1 = await import("../src/app/api/auth/login/route");
   const { requestSession } = await import("../src/lib/auth");
   try {
-    for (const name of ["20260730142552_init", "20261208120000_w2_seven_tables",
-      "20261210000000_w2_r1_batch_attachment_v2", "20261211120000_w2_auth_attempt_window"]) {
+    const migrations = (await readdir(new URL("../prisma/migrations/", import.meta.url), { withFileTypes: true }))
+      .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+    for (const name of migrations) {
       const sql = await readFile(new URL(`../prisma/migrations/${name}/migration.sql`, import.meta.url), "utf8");
       for (const statement of sql.split(";").map(sql => sql.trim()).filter(Boolean)) {
         await prisma.$executeRawUnsafe(statement);
@@ -130,6 +132,58 @@ test("V1.1 authentication with isolated SQLite", async () => {
     assert.match(oldCookie, /^knowflow_session=/);
     assert.ok(requestSession(make("GET", "/api/subjects", { Cookie: oldCookie })));
 
+    await t.test("two simultaneous registrations for one normalized name commit one owner and session", async () => {
+      const results = await Promise.all([signup("Race-Owner"), signup("race-owner")]);
+      assert.deepEqual(results.map(response => response.status).sort(), [201, 409]);
+      const ready = (await results.find(response => response.status === 201)!.json()).data;
+      await expectError(results.find(response => response.status === 409)!, 409, "USERNAME_UNAVAILABLE");
+      const rows = await prisma.$queryRaw<{ userId: string; count: bigint }[]>`
+        SELECT a.userId, COUNT(s.id) count FROM Account a LEFT JOIN AccountSession s ON s.accountId=a.id
+        WHERE a.loginName='race-owner' GROUP BY a.userId`;
+      assert.deepEqual(rows, [{ userId: ready.user.id, count: BigInt(1) }]);
+      assert.equal((await get(ready.accessToken)).status, 200);
+    });
+
+    await t.test("SQLite injection at session insert leaves no user, account or session writes", async () => {
+      const snapshot = async () => prisma.$queryRaw`
+        SELECT (SELECT count(*) FROM User) AS users, (SELECT count(*) FROM Account) AS accounts,
+        (SELECT count(*) FROM AccountSession) AS sessions`;
+      const before = await snapshot();
+      await prisma.$executeRawUnsafe(`CREATE TRIGGER injected_session_fault BEFORE INSERT ON AccountSession
+        BEGIN SELECT RAISE(ABORT, 'synthetic session write fault'); END`);
+      try {
+        await expectError(await signup("rollback-fixture"), 500, "INTERNAL_ERROR");
+        assert.deepEqual(await snapshot(), before);
+        const account = await prisma.$queryRaw`SELECT id FROM Account WHERE loginName='rollback-fixture'`;
+        assert.deepEqual(account, []);
+      } finally { await prisma.$executeRawUnsafe("DROP TRIGGER injected_session_fault"); }
+      const retried = await signup("rollback-fixture");
+      assert.equal(retried.status, 201);
+      assert.equal((await get((await retried.json()).data.accessToken)).status, 200);
+    });
+
+    await t.test("real mistake route exposes the missing Bearer business ownership path", { todo: "Owner Bearer access must work before cross-account isolation can pass" }, async () => {
+      const route = await import("../src/app/api/mistakes/[id]/route");
+      const row = await prisma.mistakeItem.create({ data: { title: "Fixture", content: "synthetic body" } });
+      const params = { params: Promise.resolve({ id: row.id }) };
+      const read = (headers: HeadersInit) => route.GET(make("GET", "/api/mistakes/" + row.id, headers), params);
+      const ownerResponse = await signup("business-owner", pass, { "x-knowflow-client-ip": "192.0.2.20" });
+      const otherResponse = await signup("business-other", pass, { "x-knowflow-client-ip": "192.0.2.20" });
+      assert.equal(ownerResponse.status, 201);
+      assert.equal(otherResponse.status, 201);
+      const owner = (await ownerResponse.json()).data.accessToken;
+      const other = (await otherResponse.json()).data.accessToken;
+      assert.equal((await get(owner)).status, 200);
+      assert.equal((await get(other)).status, 200);
+      const legacyRead = await read({ Cookie: oldCookie });
+      assert.equal(legacyRead.status, 200);
+      assert.equal((await legacyRead.json()).content, row.content);
+      const ownerRead = await read(bearer(owner));
+      const otherRead = await read(bearer(other));
+      assert.notEqual(otherRead.status, 200, "Different account received fixture");
+      assert.equal(ownerRead.status, 200, "Legacy route rejects the owner Bearer too; tenant isolation cannot be certified");
+    });
+
     const time = Date.now();
     const end = (Math.floor(time / 900000) + 1) * 900000;
     process.env.AUTH_TRUST_PROXY_IP = "true";
@@ -148,7 +202,7 @@ test("V1.1 authentication with isolated SQLite", async () => {
     const registerKey = "register:name:" + createHash("sha256").update("capped-name").digest("hex");
     await prisma.$executeRaw`INSERT INTO AuthAttemptWindow (key,expiresMs,count)
       VALUES (${registerKey},${BigInt(registerEnd)},4)`;
-    const registerRate = await Promise.all([signup("Capped-Name"), signup("capped-name")]);
+    const registerRate = await Promise.all([signup("Capped-Name", pass, { "x-knowflow-client-ip": "192.0.2.30" }), signup("capped-name", pass, { "x-knowflow-client-ip": "192.0.2.30" })]);
     assert.deepEqual(registerRate.map(value => value.status).sort(), [201, 429]);
     await expectError(registerRate.find(value => value.status === 429)!, 429, "RATE_LIMITED");
     await expectError(await register(new Request("https://web.example.test/api/v1/auth/register", {
