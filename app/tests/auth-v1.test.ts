@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID, scryptSync } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+// Node 22 provides node:sqlite. This project still uses Node 20 declarations.
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
+  DatabaseSync: new (path: string) => { exec(sql: string): void; close(): void };
+};
+
 test("V1.1 authentication with isolated SQLite", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "knowflow-v1-test-"));
-  process.env.DATABASE_URL = "file:" + join(dir, "isolated.sqlite").replaceAll("\\", "/");
+  const databasePath = join(dir, "isolated.sqlite");
+  process.env.DATABASE_URL = "file:" + databasePath.replaceAll("\\", "/");
   process.env.W2_AUTH_PROFILE = "integration";
   process.env.AUTH_TRUST_PROXY_IP = "true";
   process.env.APP_ORIGIN = "https://web.example.test";
@@ -26,11 +33,15 @@ test("V1.1 authentication with isolated SQLite", async (t) => {
   try {
     const migrations = (await readdir(new URL("../prisma/migrations/", import.meta.url), { withFileTypes: true }))
       .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-    for (const name of migrations) {
-      const sql = await readFile(new URL(`../prisma/migrations/${name}/migration.sql`, import.meta.url), "utf8");
-      for (const statement of sql.split(";").map(sql => sql.trim()).filter(Boolean)) {
-        await prisma.$executeRawUnsafe(statement);
+    const fixture = new DatabaseSync(databasePath);
+    try {
+      for (const name of migrations) {
+        const sql = await readFile(new URL(`../prisma/migrations/${name}/migration.sql`, import.meta.url), "utf8");
+        // Keep TEMP objects and the migration's own transaction on the same connection.
+        fixture.exec(sql);
       }
+    } finally {
+      fixture.close();
     }
 
     const make = (method: string, path: string, headers: HeadersInit = {}, body?: unknown) =>
