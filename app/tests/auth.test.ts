@@ -49,6 +49,17 @@ test("all business API and uploaded-file exports carry independent access guards
   });
   for (const p of routes) {
     const source = readFileSync(p, "utf8"); assert.doesNotMatch(source, /export async function (GET|POST|PUT|PATCH|DELETE)/, p);
+    const route = p.replaceAll("\\", "/");
+    if (route === "src/app/api/v1/attachments/[attachmentId]/content/route.ts") {
+      assert.match(source, /export const GET = withAccountAccess<\[Context\]>\(invalidSession, readContent\)/, p);
+      continue;
+    }
+    if (route === "src/app/api/v1/[...intake]/route.ts") {
+      assert.match(source, /export \{ dispatch as GET, dispatch as POST \}/, p);
+      assert.match(source, /routes\(open\(url\.slice\(5\)\), root, withAccountAccess\)/, p);
+      assert.match(readFileSync("src/lib/w2/intake-service.mjs", "utf8"), /const business = withAccountAccess\(/, p);
+      continue;
+    }
     const isDual = /^src\/app\/api\/mistakes\/(?:\[id\]\/)?route\.ts$/.test(p.replaceAll("\\", "/"));
     assert.match(source, isDual
       ? /export const (GET|POST|PUT|PATCH|DELETE) = withAccountAccess\(withAccess\(/
