@@ -1,3 +1,5 @@
+import { withAccountAccess } from "@/lib/auth-v1";
+import { createOwned, listOwned } from "@/lib/account-mistakes";
 import { withAccess } from "@/lib/request-guard";
 import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
@@ -15,5 +17,5 @@ async function POSTHandler(req: Request) {
   }
 }
 
-export const GET = withAccess(GETHandler);
-export const POST = withAccess(POSTHandler);
+export const GET = withAccountAccess(withAccess(GETHandler), listOwned);
+export const POST = withAccountAccess(withAccess(POSTHandler), createOwned);

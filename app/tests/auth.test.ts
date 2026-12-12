@@ -42,10 +42,28 @@ test("body reader rejects declared and chunked excess before invoking handlers",
 });
 test("all business API and uploaded-file exports carry independent access guards", () => {
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(dir, e.name)) : e.name === "route.ts" ? [path.join(dir, e.name)] : []);
-  const routes = [...walk("src/app/api"), "src/app/uploads/[filename]/route.ts"].filter(p => !p.includes("/api/auth/") && !p.includes("/api/health/live/"));
+  const routes = [...walk("src/app/api"), "src/app/uploads/[filename]/route.ts"].filter(p => {
+    const route = p.replaceAll("\\", "/");
+    return !route.includes("/api/auth/") && !route.includes("/api/health/live/") &&
+      !/^src\/app\/api\/v1\/auth\/(register|token|session)\/route\.ts$/.test(route);
+  });
   for (const p of routes) {
     const source = readFileSync(p, "utf8"); assert.doesNotMatch(source, /export async function (GET|POST|PUT|PATCH|DELETE)/, p);
-    assert.match(source, /export const (GET|POST|PUT|PATCH|DELETE) = withAccess\(/, p);
+    const route = p.replaceAll("\\", "/");
+    if (route === "src/app/api/v1/attachments/[attachmentId]/content/route.ts") {
+      assert.match(source, /export const GET = withAccountAccess<\[Context\]>\(invalidSession, readContent\)/, p);
+      continue;
+    }
+    if (route === "src/app/api/v1/[...intake]/route.ts") {
+      assert.match(source, /export \{ dispatch as GET, dispatch as POST \}/, p);
+      assert.match(source, /routes\(open\(url\.slice\(5\)\), root, withAccountAccess\)/, p);
+      assert.match(readFileSync("src/lib/w2/intake-service.mjs", "utf8"), /const business = withAccountAccess\(/, p);
+      continue;
+    }
+    const isDual = /^src\/app\/api\/mistakes\/(?:\[id\]\/)?route\.ts$/.test(p.replaceAll("\\", "/"));
+    assert.match(source, isDual
+      ? /export const (GET|POST|PUT|PATCH|DELETE) = withAccountAccess\(withAccess\(/
+      : /export const (GET|POST|PUT|PATCH|DELETE) = withAccess\(/, p);
   }
   assert.ok(routes.length > 20);
 });
