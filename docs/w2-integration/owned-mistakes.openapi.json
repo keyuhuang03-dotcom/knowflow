@@ -1,0 +1,45 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "KnowFlow W2 账号错题增量签核候选", "version": "1.1.0-owned-mistakes-candidate" },
+  "security": [{ "bearer": [] }, { "accountCookie": [] }],
+  "paths": {
+    "/api/mistakes": {
+      "get": {
+        "summary": "读取当前账号的错题",
+        "responses": {
+          "200": { "description": "当前账号列表", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/OwnedMistakeText" } } } } },
+          "401": { "description": "账号会话不可用" }
+        }
+      }
+    },
+    "/api/mistakes/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": {
+        "summary": "读取当前账号的错题详情",
+        "responses": {
+          "200": { "description": "当前账号详情", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OwnedMistakeText" } } } },
+          "401": { "description": "账号会话不可用" },
+          "404": { "description": "当前账号无可见记录" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": { "type": "http", "scheme": "bearer" },
+      "accountCookie": { "type": "apiKey", "in": "cookie", "name": "knowflow_v1_session" }
+    },
+    "schemas": {
+      "OwnedMistakeText": {
+        "type": "object",
+        "required": ["id", "title", "content", "answer"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "content": { "type": "string", "description": "Markdown，可含 LaTeX" },
+          "answer": { "type": "null", "description": "AccountMistake 当前持久化模型未提供答案字段" }
+        }
+      }
+    }
+  }
+}
