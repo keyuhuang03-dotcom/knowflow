@@ -103,9 +103,12 @@ export function routes(db, objects, withAccountAccess) {
       try {
         return transaction(db, () => {
           const old = operation.get(user, key);
-          if (old) return old.kind === 'UPLOAD_ATTACHMENT' && old.requestHash === sha
-            ? json(attachmentView(attachment.get(user, old.resultId)), 200, contentPath(old.resultId))
-            : error(409, 'IDEMPOTENCY_CONFLICT');
+          if (old) {
+            if (old.kind !== 'UPLOAD_ATTACHMENT' || old.requestHash !== sha) return error(409, 'IDEMPOTENCY_CONFLICT');
+            const saved = attachment.get(user, old.resultId);
+            if (!saved) return error(404, 'ATTACHMENT_NOT_FOUND');
+            return json(attachmentView(saved), 200, contentPath(old.resultId));
+          }
           writeFileSync(object, bytes, { flag: 'wx', mode: 0o600 });
           created = true;
           db.prepare(`INSERT INTO Attachment(id,userId,storageKey,uploadOperationId,uploadRequestHash,mimeType,
@@ -130,13 +133,17 @@ export function routes(db, objects, withAccountAccess) {
     const hash = digest(JSON.stringify(target ? [target[1], body.inputVersion, body.expectedStateVersion] : ids));
     return transaction(db, () => {
       const old = operation.get(user, key);
-      if (old) return old.kind === kind && old.requestHash === hash
-        ? json((target ? detail : createdBatch)(user, job.get(user, old.resultId)), 200, jobPath(old.resultId))
-        : error(409, 'IDEMPOTENCY_CONFLICT');
+      if (old) {
+        if (old.kind !== kind || old.requestHash !== hash) return error(409, 'IDEMPOTENCY_CONFLICT');
+        const saved = job.get(user, old.resultId);
+        if (!saved) return error(404, 'JOB_NOT_FOUND');
+        return json((target ? detail : createdBatch)(user, saved), 200, jobPath(old.resultId));
+      }
       let id;
       if (target) {
         id = target[1];
         const current = job.get(user, id);
+        if (!current) return error(404, 'JOB_NOT_FOUND');
         if (current.status !== 'FAILED' || current.stateVersion !== body.expectedStateVersion ||
           current.inputVersion !== body.inputVersion || pages.all(user,current.batchId).some(p => !attachment.get(user,p.attachmentId))) {
           return error(409, 'STATE_CONFLICT');
