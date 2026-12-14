@@ -14,6 +14,11 @@ model User {
   createdAt DateTime @default(now())
   sessions  StudySession[]
   tasks     Task[]
+  account       Account?
+  ownedMistakes AccountMistake[]
+  operations    ClientOperation[]
+  attachments   Attachment[]
+  intakeBatches IntakeBatch[]
 }
 
 model Subject {
@@ -224,4 +229,173 @@ model CatalogJob {
   updatedAt      DateTime @updatedAt
   @@index([status, availableAt])
   @@index([subjectId, part, createdAt])
+}
+
+enum AttachmentState {
+  STAGING
+  READY
+  DELETING
+}
+
+enum AttachmentRole {
+  ORIGINAL
+  QUESTION_FIGURE
+  USER_WORK
+  INLINE_IMAGE
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  READY
+  FAILED
+  CANCELLED
+}
+
+enum IntakeExecutionMode {
+  FILE_CHECK
+  FIXTURE
+}
+
+model Account {
+  id String @id @default(uuid())
+  userId String @unique
+  loginName String @unique
+  passwordHash String
+  disabledAt DateTime?
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  sessions AccountSession[]
+}
+
+model AccountSession {
+  id String @id @default(uuid())
+  accountId String
+  tokenHash String @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  @@index([accountId, expiresAt])
+}
+
+model Attachment {
+  id String @id @default(uuid())
+  userId String
+  storageKey String @unique
+  uploadOperationId String?
+  uploadRequestHash String?
+  uploadLeaseToken String?
+  uploadLeaseUntil DateTime?
+  originalName String?
+  mimeType String
+  byteSize Int
+  sha256 String
+  state AttachmentState @default(STAGING)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  batchLinks BatchAttachment[]
+  legacyLinks BatchAttachmentLegacy[]
+  @@unique([userId, uploadOperationId])
+  @@index([userId, createdAt])
+  @@index([state, updatedAt])
+  @@unique([userId, id])
+}
+
+model ClientOperation {
+  userId String
+  operationId String
+  kind String
+  requestHash String
+  resultKind String
+  resultId String
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@id([userId, operationId])
+}
+
+model IntakeBatch {
+  id String @id @default(uuid())
+  userId String
+  discardedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  attachments BatchAttachment[]
+  legacyLinks BatchAttachmentLegacy[]
+  job IntakeJob?
+  @@index([userId, createdAt])
+  @@unique([userId, id])
+}
+
+model BatchAttachment {
+  userId String
+  batchId String
+  attachmentId String
+  role AttachmentRole
+  position Int
+  batch IntakeBatch @relation(fields: [userId, batchId], references: [userId, id], onDelete: Cascade, onUpdate: Restrict)
+  attachment Attachment @relation(fields: [userId, attachmentId], references: [userId, id], onDelete: Restrict, onUpdate: Restrict)
+  @@id([batchId, role, position])
+  @@index([attachmentId])
+  @@map("BatchAttachmentV2")
+}
+
+model IntakeJob {
+  id String @id @default(uuid())
+  batchId String @unique
+  inputVersion Int @default(1)
+  stateVersion Int @default(1)
+  executionMode IntakeExecutionMode @default(FILE_CHECK)
+  resultJson Json?
+  completedAt DateTime?
+  status JobStatus @default(QUEUED)
+  attempts Int @default(0)
+  maxAttempts Int @default(3)
+  availableAt DateTime @default(now())
+  leaseUntil DateTime?
+  leaseToken String?
+  errorCode String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  batch IntakeBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  @@index([status, availableAt])
+  @@index([status, leaseUntil])
+}
+
+model BatchAttachmentLegacy {
+  batchId String
+  attachmentId String
+  role AttachmentRole
+  position Int
+  batch IntakeBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  attachment Attachment @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  @@id([batchId, role, position])
+  @@index([attachmentId])
+  @@map("BatchAttachment")
+}
+
+model AuthAttemptWindow {
+  key       String @id
+  expiresMs BigInt
+  count     Int
+
+  @@index([expiresMs])
+}
+
+model AccountMistake {
+  id           String   @id @default(uuid())
+  userId       String
+  title        String
+  content      String
+  userNote     String?
+  userWork     String?
+  source       String?
+  reviewStatus String   @default("pending")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  user         User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt])
 }
