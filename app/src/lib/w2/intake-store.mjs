@@ -31,7 +31,9 @@ export async function runOne(db, objects) {
       completedAt=NULL,
       updatedAt=?, stateVersion=stateVersion+1, leaseToken=NULL, leaseUntil=NULL
       WHERE status='RUNNING' AND leaseUntil<=?`).run(timestamp,timestamp);
-    const job = db.prepare("SELECT * FROM IntakeJob WHERE status='QUEUED' AND attempts<maxAttempts AND julianday(availableAt)<=julianday(?) ORDER BY createdAt LIMIT 1").get(timestamp);
+    const job = db.prepare(`SELECT j.* FROM IntakeJob j JOIN IntakeBatch b ON b.id=j.batchId
+      WHERE b.discardedAt IS NULL AND j.status='QUEUED' AND j.attempts<j.maxAttempts
+        AND julianday(j.availableAt)<=julianday(?) ORDER BY j.createdAt, j.id LIMIT 1`).get(timestamp);
     if (!job) return;
     const token = randomUUID();
     const lease = new Date(Date.now() + 30_000).toISOString();
@@ -55,12 +57,14 @@ export async function runOne(db, objects) {
     errorCode = error.message === 'FILE_INTEGRITY_FAILED' ? error.message : 'WORKER_INTERRUPTED';
   }
   const timestamp = now();
-  const updated = db.prepare(`UPDATE IntakeJob SET status=?, resultJson=?, errorCode=?, completedAt=?,
+  // Fence the write atomically, checking expiry after any wait for the SQLite writer.
+  db.prepare(`UPDATE IntakeJob SET status=?, resultJson=?, errorCode=?, completedAt=?,
     updatedAt=?, stateVersion=stateVersion+1, leaseToken=NULL, leaseUntil=NULL
     WHERE id=? AND status='RUNNING' AND inputVersion=? AND stateVersion=? AND leaseToken=?
-      AND leaseUntil>? AND EXISTS (SELECT 1 FROM IntakeBatch WHERE id=IntakeJob.batchId AND discardedAt IS NULL)`)
+      AND julianday(leaseUntil)>julianday('now')
+      AND EXISTS (SELECT 1 FROM IntakeBatch WHERE id=IntakeJob.batchId AND discardedAt IS NULL)`)
     .run(result ? 'READY' : 'FAILED', result && JSON.stringify(result), errorCode, result ? timestamp : null, timestamp,
-      claim.id, claim.inputVersion, claim.stateVersion+1, claim.token, timestamp);
-  if (updated.changes !== 1) throw Error('Worker lost claim');
+      claim.id, claim.inputVersion, claim.stateVersion+1, claim.token);
+  // Zero rows means ownership was lost. We consumed work, so poll again without sleeping.
   return true;
 }
