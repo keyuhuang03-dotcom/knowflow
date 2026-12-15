@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import path from "node:path";
 import { withAccountAccess } from "@/lib/auth-v1";
 import { imageType } from "@/lib/mistake-files";
@@ -33,9 +33,25 @@ async function readContent(req: Request, userId: string, { params }: Context) {
     return unavailable();
   }
 
-  let bytes: Buffer;
+  if (!Number.isSafeInteger(item.byteSize) || item.byteSize < 1 || item.byteSize > 10 * 1024 * 1024) {
+    return unavailable();
+  }
+  // Read at most the verified metadata size plus one byte to detect a larger file.
+  const buffer = Buffer.allocUnsafe(item.byteSize + 1);
+  const bytes = buffer.subarray(0, item.byteSize);
   try {
-    bytes = await readFile(path.join(root, item.storageKey));
+    const file = await open(path.join(root, item.storageKey), "r");
+    try {
+      let offset = 0;
+      while (offset < buffer.length) {
+        const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      if (offset !== item.byteSize) return unavailable();
+    } finally {
+      await file.close();
+    }
   } catch {
     return unavailable();
   }
