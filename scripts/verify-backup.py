@@ -37,8 +37,11 @@ def main():
                 if digest(f) != expected: raise ValueError("Component checksum mismatch")
         target = Path(scratch) / "kaoyan.db"
         with archive.extractfile("kaoyan.db") as f, target.open("xb") as o: shutil.copyfileobj(f, o, 262144)
-        with sqlite3.connect(f"file:{target}?mode=ro", uri=True) as db:
+        db = sqlite3.connect(f"{target.resolve().as_uri()}?mode=ro", uri=True)
+        try:
             if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or db.execute("PRAGMA foreign_key_check").fetchall(): raise ValueError("SQLite snapshot integrity failed")
+        finally:
+            db.close()
         if args.extract:
             if args.extract.is_symlink() or args.extract.exists() and any(args.extract.iterdir()): raise ValueError("Extraction requires an empty staging directory")
             args.extract.mkdir(mode=0o700, parents=True, exist_ok=True)

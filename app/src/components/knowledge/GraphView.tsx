@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
+import Link from "next/link";
 import { Network, DataSet } from "vis-network/standalone";
 import type { Edge as VisEdge } from "vis-network";
 import "vis-network/styles/vis-network.css";
@@ -767,9 +768,9 @@ export default function GraphView() {
                 {selectedNode.relatedMistakes.length > 0 ? (
                   <div className="space-y-1.5">
                     {selectedNode.relatedMistakes.map((m) => (
-                      <a
+                      <Link
                         key={m.id}
-                        href={`/wrong-questions`}
+                        href="/wrong-questions"
                         className="block text-sm px-3 py-2 rounded-lg hover:bg-[var(--muted)] transition-colors text-[var(--foreground)]"
                       >
                         {m.title}
@@ -778,7 +779,7 @@ export default function GraphView() {
                         }`}>
                           {m.reviewStatus === "mastered" ? "已掌握" : "待复习"}
                         </span>
-                      </a>
+                      </Link>
                     ))}
                   </div>
                 ) : (

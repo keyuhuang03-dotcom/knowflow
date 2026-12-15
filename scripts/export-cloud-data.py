@@ -28,13 +28,22 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="kaoyan-export-", dir=args.output.parent) as temp:
         root = Path(temp)
-        with sqlite3.connect(args.database) as source, sqlite3.connect(root / "kaoyan.db") as target:
+        source = sqlite3.connect(args.database)
+        target = None
+        try:
+            target = sqlite3.connect(root / "kaoyan.db")
             source.backup(target)
             if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or target.execute("PRAGMA foreign_key_check").fetchall():
                 raise RuntimeError("Snapshot integrity check failed")
             needs_uploads = source.execute("SELECT COUNT(*) FROM MistakeItem WHERE imageUrl IS NOT NULL").fetchone()[0]
             columns = {row[1] for row in target.execute("PRAGMA table_info(MistakeItem)")}
             needs_skill = target.execute("SELECT COUNT(*) FROM MistakeItem WHERE skillRecordId IS NOT NULL").fetchone()[0] if "skillRecordId" in columns else 0
+        finally:
+            try:
+                if target is not None:
+                    target.close()
+            finally:
+                source.close()
         if needs_uploads and not args.uploads.is_dir():
             parser.error("Referenced upload directory is missing; refusing an incomplete backup")
         if needs_skill and not args.skill_data.is_dir():
