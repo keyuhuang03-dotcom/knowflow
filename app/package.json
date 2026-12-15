@@ -41,5 +41,11 @@
     "eslint-config-next": "16.5.0",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "overrides": {
+    "zod": "4.6.6",
+    "eslint": {
+      "cross-spawn": "7.1.1"
+    }
   }
 }
