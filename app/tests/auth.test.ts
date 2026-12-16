@@ -57,7 +57,8 @@ test("all business API and uploaded-file exports carry independent access guards
     if (route === "src/app/api/v1/[...intake]/route.ts") {
       assert.match(source, /export \{ dispatch as GET, dispatch as POST, dispatch as PATCH \}/, p);
       assert.match(source, /routes\(open\(url\.slice\(5\)\), root, withAccountAccess\)/, p);
-      assert.match(source, /pdfRoutes\(pdfStore\(privateRoot\), privateRoot, withAccountAccess\)/, p);
+      assert.match(source, /pdfRoutes\(pdfStore\(privateRoot\), privateRoot, withAccountAccess, readBounded\)/, p);
+      assert.match(readFileSync("src/lib/w3/pdf-product.mjs", "utf8"), /return withAccountAccess\(/, p);
       assert.match(readFileSync("src/lib/w2/intake-service.mjs", "utf8"), /const business = withAccountAccess\(/, p);
       continue;
     }
