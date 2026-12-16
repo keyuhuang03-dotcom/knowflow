@@ -246,7 +246,7 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
 
 export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
   const claim = transaction(db,() => {
-    db.prepare("UPDATE PdfJob SET status='TIMED_OUT',failure='EXTRACTION_TIMEOUT',lease=NULL WHERE status='RUNNING' AND deadline<?").run(Date.now());
+    db.prepare("UPDATE PdfJob SET status='TIMED_OUT',failure='EXTRACTION_TIMEOUT',lease=NULL WHERE status='RUNNING' AND deadline<=?").run(Date.now());
     const job = db.prepare("SELECT * FROM PdfJob WHERE status='QUEUED' ORDER BY rowid LIMIT 1").get();
     if (!job) return;
     job.lease = randomUUID();
@@ -266,7 +266,7 @@ export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
     const extracted = result.layout.questions;
     if (!extracted.length || extracted.length > 100) throw Error('QUESTION_LIMIT');
     transaction(db,() => {
-      if (!db.prepare("SELECT 1 FROM PdfJob WHERE id=? AND status='RUNNING' AND lease=? AND deadline>=?")
+      if (!db.prepare("SELECT 1 FROM PdfJob WHERE id=? AND status='RUNNING' AND lease=? AND deadline>?")
         .get(claim.id,claim.lease,Date.now())) return;
       const assets = new Map();
       function image(file) {
@@ -298,8 +298,8 @@ export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
         .run(JSON.stringify({schemaVersion:'w3-question-candidate-2',state:'pending_human_review',questions}),claim.id,claim.lease);
     });
   } catch (error) {
-    db.prepare('UPDATE PdfJob SET status=?,failure=?,lease=NULL WHERE id=? AND lease=?')
-      .run(error.killed?'TIMED_OUT':'FAILED',error.killed?'EXTRACTION_TIMEOUT':'PDF_INVALID',claim.id,claim.lease);
+    db.prepare("UPDATE PdfJob SET status=?,failure=?,lease=NULL WHERE id=? AND status='RUNNING' AND lease=? AND deadline>?")
+      .run(error.killed?'TIMED_OUT':'FAILED',error.killed?'EXTRACTION_TIMEOUT':'PDF_INVALID',claim.id,claim.lease,Date.now());
   }
   return true;
 }
