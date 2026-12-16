@@ -6,8 +6,10 @@ import { promisify } from 'node:util';
 import { digest, open, transaction } from '../w2/intake-store.mjs';
 
 const execute = promisify(execFile);
-const json = (data, status = 200) => Response.json({ data }, { status });
-const fail = (status, code) => Response.json({ error: { code, message: code, requestId: randomUUID() } }, { status });
+const privateHeaders = { 'Cache-Control': 'private, no-store' };
+const json = (data, status = 200) => Response.json({ data }, { status, headers: privateHeaders });
+const fail = (status, code) => Response.json({ error: { code, message: code, requestId: randomUUID() } },
+  { status, headers: privateHeaders });
 export function pdfStore(root) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const db = open(join(root, 'pdf.sqlite'));
@@ -21,7 +23,13 @@ export function pdfStore(root) {
   return db;
 }
 
-export function pdfRoutes(db, root, withAccountAccess) {
+export function pdfRoutes(db, root, withAccountAccess, readBounded) {
+  async function readJson(req) {
+    // Allow 500 answers of up to 10000 characters with UTF-8 and JSON framing.
+    const bytes = await readBounded(req, 32 * 1024 * 1024);
+    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+    catch { return null; }
+  }
   const asset = (user, id) => db.prepare('SELECT * FROM PdfAsset WHERE owner=? AND id=?').get(user, id);
   const job = (user, id) => db.prepare('SELECT * FROM PdfJob WHERE owner=? AND id=?').get(user, id);
   const status = row => ({ jobId: row.id, sourceId: row.source, status: row.status, revision: row.revision,
@@ -103,7 +111,7 @@ export function pdfRoutes(db, root, withAccountAccess) {
       if (!row) return fail(404,'RESOURCE_NOT_FOUND');
       if (req.method === 'GET') return json(attemptView(row));
       if (req.method === 'PATCH') {
-        const body = await req.json().catch(()=>null);
+        const body = await readJson(req);
         return write(req,user,body,()=>{
           const current = attemptView(read());
           if (current.revision !== body?.revision) return fail(409,'REVISION_CONFLICT');
@@ -123,9 +131,11 @@ export function pdfRoutes(db, root, withAccountAccess) {
     if (collection === 'pdf-assets' && id && !action && req.method === 'GET') {
       const row = asset(user,id);
       if (!row) return fail(404,'RESOURCE_NOT_FOUND');
-      const bytes = readFileSync(join(root,row.object));
+      let bytes;
+      try { bytes = readFileSync(join(root,row.object)); }
+      catch { return fail(503,'FILE_INTEGRITY_FAILED'); }
       if (digest(bytes) !== row.hash) return fail(503,'FILE_INTEGRITY_FAILED');
-      return new Response(bytes,{ headers: { 'Content-Type': row.mime,'X-Content-Type-Options':'nosniff' } });
+      return new Response(bytes,{ headers: { ...privateHeaders, 'Content-Type': row.mime,'X-Content-Type-Options':'nosniff' } });
     }
     if (collection === 'pdf-sources' && !id && req.method === 'POST') {
       const maxBytes = 20_000_000;
@@ -167,7 +177,7 @@ export function pdfRoutes(db, root, withAccountAccess) {
       if (action === 'preview') return json(draftView(row,candidate).preview);
       return fail(404,'RESOURCE_NOT_FOUND');
     }
-    const body = await req.json().catch(() => null);
+    const body = await readJson(req);
     return write(req,user,body,() => {
       if (!id && req.method === 'POST') {
         if (typeof body?.sourceId !== 'string' || asset(user,body.sourceId)?.mime !== 'application/pdf') return fail(404,'RESOURCE_NOT_FOUND');

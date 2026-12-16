@@ -78,6 +78,7 @@ async function call(path,code,{who,method='GET',body,key=randomUUID()}={}) {
   }
   const response = await fetch(base+path,{headers,method,body,signal:AbortSignal.timeout(60000)});
   assert.equal(response.status,code,path+' '+(response.status===code?'':await response.text()));
+  if (path.startsWith('pdf-')) assert.equal(response.headers.get('cache-control'),'private, no-store');
   if (code >= 400) {
     await response.body?.cancel();
     return;
