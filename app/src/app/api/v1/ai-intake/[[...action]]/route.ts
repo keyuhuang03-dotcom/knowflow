@@ -1,0 +1,78 @@
+import { randomUUID } from "node:crypto";
+import { withAccountAccess } from "@/lib/auth-v1";
+import { prisma } from "@/lib/prisma";
+import { readBounded } from "@/lib/request-guard";
+import { createJob, identifier, jobHistory, jobView, openAiStore, reviewJob, retryJob, validQuestions } from "@/lib/w3-ai/store.mjs";
+
+export const runtime = "nodejs";
+type Context = { params: Promise<{ action?: string[] }> };
+type Store = ReturnType<typeof openAiStore>;
+let db: Store | undefined;
+const headers = { "Cache-Control": "private, no-store" };
+const success = (data: unknown, status = 200) => Response.json({ data }, { status, headers });
+const failure = (status: number, code: string) => Response.json(
+  { error: { code, message: code, requestId: randomUUID() } }, { status, headers });
+const missing = () => failure(404, "RESOURCE_NOT_FOUND");
+const invalid = () => failure(400, "INVALID_REQUEST");
+const unauthorized = async () => failure(401, "SESSION_INVALID");
+async function body(request: Request) {
+  if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return null;
+  try {
+    const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBounded(request, 64_000)));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch { return null; }
+}
+
+const owned = withAccountAccess<[Context]>(unauthorized, async (request, userId, context) => {
+  if (request.headers.get("x-expected-user-id") !== userId) return unauthorized();
+  try { db ??= openAiStore(); }
+  catch { return failure(503, "SERVICE_UNAVAILABLE"); }
+  const [id, action, extra] = (await context.params).action ?? [];
+  if (extra || (id && !identifier(id))) return missing();
+  if (request.method === "POST" && !id) {
+    const key = request.headers.get("idempotency-key");
+    const input = await body(request);
+    if (!key || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(key) || !input ||
+      Object.keys(input).length !== 1 || !identifier(input.attachmentId)) return invalid();
+    const [attachment] = await prisma.$queryRaw<{ id: string; sha256: string }[]>`
+      SELECT id, sha256 FROM Attachment WHERE id=${input.attachmentId} AND userId=${userId}
+      AND state='READY' AND mimeType IN ('image/jpeg','image/png','image/webp') LIMIT 1`;
+    if (!attachment) return missing();
+    const result = createJob(db, userId, key, attachment.id, attachment.sha256);
+    return result ? success(jobView(db, userId, result.id), result.created ? 202 : 200)
+      : failure(409, "IDEMPOTENCY_CONFLICT");
+  }
+  if (!id) return missing();
+  const current = jobView(db, userId, id);
+  if (!current) return missing();
+  if (request.method === "GET" && !action) {
+    const raw = new URL(request.url).searchParams.get("version");
+    if (raw === null) return success(current);
+    if (!/^[1-9]\d{0,8}$/.test(raw)) return invalid();
+    const historical = jobView(db, userId, id, Number(raw));
+    return historical ? success(historical) : missing();
+  }
+  if (request.method === "GET" && action === "history") {
+    const history = jobHistory(db, userId, id);
+    return history ? success(history) : missing();
+  }
+  if (request.method === "POST" && action === "retry") {
+    return retryJob(db, userId, id) ? success(jobView(db, userId, id), 202)
+      : failure(409, "INVALID_JOB_STATE");
+  }
+  if (request.method === "POST" && action === "review") {
+    const input = await body(request);
+    if (!input || Object.keys(input).length !== 2 || !Number.isSafeInteger(input.version) ||
+      !validQuestions(input.questions)) return invalid();
+    const reviewed = reviewJob(db, userId, id, input.version, input.questions);
+    return reviewed === "NOT_FOUND" ? missing() : reviewed === "CONFLICT"
+      ? failure(409, "REVISION_CONFLICT") : success(reviewed);
+  }
+  return missing();
+});
+
+async function dispatch(request: Request, context: Context) {
+  if (!request.headers.get("authorization")) return unauthorized();
+  return owned(request, context);
+}
+export { dispatch as GET, dispatch as POST };
