@@ -83,9 +83,6 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
   function setView(row) {
     return draftView({id:row.job,revision:1}, {questions:JSON.parse(row.content)});
   }
-  function setQuestions(row) {
-    return setView(row).preview.candidate.questions;
-  }
   return withAccountAccess(async () => fail(401,'SESSION_INVALID'), async (req,user) => {
     if (!req.headers.get('authorization') || req.headers.get('x-expected-user-id') !== user) return fail(401,'SESSION_INVALID');
     const url = new URL(req.url);
