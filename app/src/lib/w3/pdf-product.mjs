@@ -35,6 +35,11 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
   const status = row => ({ jobId: row.id, sourceId: row.source, status: row.status, revision: row.revision,
     totalQuestionCount: null, detectedQuestionCount: row.draft ? JSON.parse(row.draft).questions.length : 0,
     failure: row.failure ? { code: row.failure, retryable: true } : null });
+  function validBlocks(value) {
+    return Array.isArray(value) && value.length > 0 && value.length <= 100 &&
+      value.every(b => b?.type === 'text' ? typeof b.text === 'string' && b.text.length <= 10000 :
+        b?.type === 'math' && typeof b.latex === 'string' && b.latex.length <= 10000);
+  }
   function draftView(row, candidate) {
     const answers = [];
     const evidence = [];
@@ -46,7 +51,8 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
         evidence.push(...regions.map(region=>({questionId,unitId:null,sourceKind:'pdf',...region})));
         issues.push({questionId,unitId:null,code:'FORMULA_REVIEW'});
         if (missingFigure) issues.push({questionId,unitId:null,code:'REQUIRED_IMAGE_MISSING'});
-        return {...question,answerUnits:answerUnits.map(({pdfAnswer,aiAnswer,manualAnswer,...unit}) => {
+        return {...question,derivation:question.derivation ?? null,
+          answerUnits:answerUnits.map(({pdfAnswer,aiAnswer,manualAnswer,...unit}) => {
           answers.push({questionId,unitId:unit.unitId,pdfAnswer,aiAnswer,manualAnswer});
           return unit;
         })};
@@ -74,8 +80,11 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
   }
   const attemptView = row => ({attemptId:row.id,questionSetId:row.setId,revision:row.revision,
     questions:JSON.parse(row.snapshot),responses:JSON.parse(row.responses)});
+  function setView(row) {
+    return draftView({id:row.job,revision:1}, {questions:JSON.parse(row.content)});
+  }
   function setQuestions(row) {
-    return draftView({id:row.job,revision:1}, {questions:JSON.parse(row.content)}).preview.candidate.questions;
+    return setView(row).preview.candidate.questions;
   }
   return withAccountAccess(async () => fail(401,'SESSION_INVALID'), async (req,user) => {
     if (!req.headers.get('authorization') || req.headers.get('x-expected-user-id') !== user) return fail(401,'SESSION_INVALID');
@@ -90,8 +99,9 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
       }
       const row = id && db.prepare('SELECT * FROM PdfSet WHERE owner=? AND id=?').get(user,id);
       if (!row) return fail(404,'RESOURCE_NOT_FOUND');
-      const questions = setQuestions(row);
-      if (req.method === 'GET' && !action) return json({questionSetId:id,jobId:row.job,questions});
+      const view = setView(row);
+      const questions = view.preview.candidate.questions;
+      if (req.method === 'GET' && !action) return json({questionSetId:id,jobId:row.job,questions,answers:view.answers});
       if (req.method === 'GET' && action === 'questions') {
         const question = questions.find(q=>q.questionId===extra);
         return question ? json(question) : fail(404,'RESOURCE_NOT_FOUND');
@@ -207,10 +217,12 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
             target.manualAnswer = edit.manualAnswer;
           }
           if (Object.hasOwn(edit,'stem')) {
-            if (!Array.isArray(edit.stem) || !edit.stem.length || edit.stem.length > 100 ||
-              !edit.stem.every(b => b?.type === 'text' ? typeof b.text === 'string' && b.text.length <= 10000 :
-                  b?.type === 'math' && typeof b.latex === 'string' && b.latex.length <= 10000)) return fail(400,'INVALID_REQUEST');
+            if (!validBlocks(edit.stem)) return fail(400,'INVALID_REQUEST');
             target.stem = edit.stem;
+          }
+          if (Object.hasOwn(edit,'derivation')) {
+            if (edit.unitId || (edit.derivation !== null && !validBlocks(edit.derivation))) return fail(400,'INVALID_REQUEST');
+            question.derivation = edit.derivation;
           }
           if (Object.hasOwn(edit,'excluded')) {
             if (edit.unitId || typeof edit.excluded !== 'boolean') return fail(400,'INVALID_REQUEST');
@@ -242,6 +254,15 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
       return fail(404,'RESOURCE_NOT_FOUND');
     });
   });
+}
+
+function solutionDerivation(solution) {
+  if (!solution || !Array.isArray(solution.blocks)) return null;
+  const blocks = solution.blocks
+    .filter(block => typeof block?.text === 'string' &&
+      /^\s*(?:参考答案|答案|解析|解答|解[:：]|Answer|Solution)/i.test(block.text))
+    .map(block => ({type:'text',text:block.text}));
+  return blocks.length ? blocks : null;
 }
 
 export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
@@ -286,7 +307,8 @@ export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
           ...q.imageCandidates.map(r => r.crop)]);
         return {questionId,parentQuestionId:null,subjectId:null,sourceType:'pdf_extraction',sourceDocumentId:claim.source,
           sourcePageNumbers:q.pages,sourceImageRefs:[...filenames].map(image).filter(Boolean),
-          stem:q.blocks.map(b => ({type:'text',text:b.text})),confidence:null,reviewStatus:'HUMAN_REVIEW_REQUIRED',
+          stem:q.blocks.map(b => ({type:'text',text:b.text})),derivation:solutionDerivation(q.sourceSolution),
+          confidence:null,reviewStatus:'HUMAN_REVIEW_REQUIRED',
           regions:q.pages.map(page=>({page,cropAttachmentId:image(result.pages[page-1].render)?.attachmentId ?? null,bounds:[0,0,1,1]})),
           missingFigure:q.figureStatus==='MISSING_CANDIDATE',
           pdfAnswer:q.sourceAnswers?.map(a=>a.text).join('\n') || null,aiAnswer:null,manualAnswer:null,

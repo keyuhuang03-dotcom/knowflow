@@ -136,10 +136,12 @@ try {
     const draft=await call(path+'/draft',200,{who:a});
     assert.equal(draft.answers.find(answer=>answer.questionId===q.questionId).pdfAnswer,null);
     const edit={revision:draft.preview.revision,edits:[{questionId:q.questionId,unitId:null,
-      manualAnswer:'reviewed fixture',stem:[{type:'text',text:'Corrected stem'}]}]};
+      manualAnswer:'reviewed fixture',stem:[{type:'text',text:'Corrected stem'}],
+      derivation:[{type:'text',text:'Corrected derivation'}]}]};
     const patched=await call(path+'/draft',200,{who:a,method:'PATCH',body:edit});
     await call(path+'/draft',409,{who:a,method:'PATCH',body:edit});
     assert.equal(patched.preview.candidate.questions[0].stem[0].text,'Corrected stem');
+    assert.equal(patched.preview.candidate.questions[0].derivation[0].text,'Corrected derivation');
     const confirm={revision:patched.preview.revision,selectedQuestionIds:[q.questionId],acceptPartial:true};
     const saveKey=randomUUID();
     const saved=await call(path+'/confirm',201,{who:a,method:'POST',body:confirm,key:saveKey});
@@ -151,6 +153,8 @@ try {
     assert.equal((await call('pdf-sets',200,{who:b})).items.length,0);
     const detail = await call(setPath,200,{who:a});
     assert.equal(detail.questions[0].stem[0].text,'Corrected stem');
+    assert.equal(detail.questions[0].derivation[0].text,'Corrected derivation');
+    assert.equal(detail.answers.find(answer=>answer.questionId===q.questionId && answer.unitId===null).manualAnswer,'reviewed fixture');
     assert.deepEqual(detail.questions[0].sourcePageNumbers,q.sourcePageNumbers);
     assert.deepEqual(detail.questions[0].sourceImageRefs,q.sourceImageRefs);
     assert.deepEqual(await call(setPath+'/questions/'+q.questionId,200,{who:a}),detail.questions[0]);
