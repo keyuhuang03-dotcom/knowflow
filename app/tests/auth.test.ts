@@ -68,6 +68,13 @@ test("all business API and uploaded-file exports carry independent access guards
       assert.match(source, /if \(!request\.headers\.get\("authorization"\)\) return unauthorized\(\)/, p);
       continue;
     }
+    if (route === "src/app/api/v1/ai-config/route.ts") {
+      assert.match(source, /export \{ dispatch as GET, dispatch as PUT \}/, p);
+      assert.match(source, /const owned = withAccountAccess<\[\]>\(unauthorized, /, p);
+      assert.match(source, /getAiConfigView\(db, userId\)/, p);
+      assert.doesNotMatch(source, /if \(!request\.headers\.get\("authorization"\)\)/, p);
+      continue;
+    }
     const isDual = /^src\/app\/api\/mistakes\/(?:\[id\]\/)?route\.ts$/.test(p.replaceAll("\\", "/"));
     assert.match(source, isDual
       ? /export const (GET|POST|PUT|PATCH|DELETE) = withAccountAccess\(withAccess\(/
