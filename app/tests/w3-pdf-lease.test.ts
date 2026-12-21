@@ -12,6 +12,7 @@ test("an expired PDF worker cannot publish a late extraction error", async () =>
   try {
     const source = Buffer.from("%PDF-fixture");
     writeFileSync(join(directory, "fixture.pdf"), source);
+    db.prepare('INSERT INTO "User"("id") VALUES (?)').run("owner");
     db.prepare("INSERT INTO PdfAsset VALUES (?,?,?,?,?,?)")
       .run("source", "owner", "source", "application/pdf", "fixture.pdf", digest(source));
     db.prepare("INSERT INTO PdfJob(id,owner,source,status) VALUES (?,?,?,'QUEUED')")

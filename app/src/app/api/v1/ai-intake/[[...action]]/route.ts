@@ -63,7 +63,7 @@ const owned = withAccountAccess<[Context]>(unauthorized, async (request, userId,
   if (request.method === "POST" && action === "review") {
     const input = await body(request);
     if (!input || Object.keys(input).length !== 2 || !Number.isSafeInteger(input.version) ||
-      !validQuestions(input.questions)) return invalid();
+      !validQuestions(input.questions, { allowPersonal: true })) return invalid();
     const reviewed = reviewJob(db, userId, id, input.version, input.questions);
     return reviewed === "NOT_FOUND" ? missing() : reviewed === "CONFLICT"
       ? failure(409, "REVISION_CONFLICT") : success(reviewed);

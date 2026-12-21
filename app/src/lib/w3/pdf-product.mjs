@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { digest, open, transaction } from '../w2/intake-store.mjs';
+import { digest, transaction } from '../w2/intake-store.mjs';
+import { openCandidateDatabase, ensureCandidateUser, insertCandidateAttempt } from './candidate-db.mjs';
 
 const execute = promisify(execFile);
 const privateHeaders = { 'Cache-Control': 'private, no-store' };
@@ -12,15 +13,9 @@ const fail = (status, code) => Response.json({ error: { code, message: code, req
   { status, headers: privateHeaders });
 export function pdfStore(root) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
-  const db = open(join(root, 'pdf.sqlite'));
-  db.exec([
-    'CREATE TABLE IF NOT EXISTS PdfAsset(id TEXT PRIMARY KEY,owner TEXT,source TEXT,mime TEXT,object TEXT,hash TEXT)',
-    'CREATE TABLE IF NOT EXISTS PdfJob(id TEXT PRIMARY KEY,owner TEXT,source TEXT,status TEXT,lease TEXT,deadline INTEGER,revision INTEGER,draft TEXT,failure TEXT)',
-    'CREATE TABLE IF NOT EXISTS PdfOperation(owner TEXT,key TEXT,hash TEXT,status INTEGER,result TEXT,PRIMARY KEY(owner,key))',
-    'CREATE TABLE IF NOT EXISTS PdfSet(id TEXT PRIMARY KEY,owner TEXT,job TEXT UNIQUE,content TEXT)',
-    'CREATE TABLE IF NOT EXISTS PdfAttempt(id TEXT PRIMARY KEY,owner TEXT,setId TEXT,snapshot TEXT,responses TEXT,revision INTEGER)',
-  ].join(';'));
-  return db;
+  // Candidate 13-table schema in a dedicated isolated database. The legacy
+  // pdf.sqlite (if present) is never modified or deleted.
+  return openCandidateDatabase(join(root, 'pdf-candidate.sqlite'));
 }
 
 export function pdfRoutes(db, root, withAccountAccess, readBounded) {
@@ -85,6 +80,7 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
   }
   return withAccountAccess(async () => fail(401,'SESSION_INVALID'), async (req,user) => {
     if (!req.headers.get('authorization') || req.headers.get('x-expected-user-id') !== user) return fail(401,'SESSION_INVALID');
+    ensureCandidateUser(db, user);
     const url = new URL(req.url);
     const [collection,id,action,extra] = url.pathname.slice('/api/v1/'.length).split('/');
     if (collection === 'pdf-sets') {
@@ -105,9 +101,8 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
       }
       if (req.method === 'POST' && action === 'attempts' && !extra) {
         return write(req,user,{},()=>{
-          const attemptId=randomUUID();
-          db.prepare("INSERT INTO PdfAttempt VALUES (?,?,?,?,'[]',1)").run(attemptId,user,id,JSON.stringify(questions));
-          return {status:201,data:{attemptId,questionSetId:id,revision:1,questions,responses:[]}};
+          const attempt=insertCandidateAttempt(db,user,id);
+          return {status:201,data:{attemptId:attempt.id,questionSetId:id,revision:1,questions,responses:[]}};
         });
       }
       return fail(404,'RESOURCE_NOT_FOUND');
