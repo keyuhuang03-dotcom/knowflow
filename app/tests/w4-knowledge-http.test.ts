@@ -269,6 +269,31 @@ test("W4 knowledge HTTP uses shared auth, isolated SQLite, and preserves W4 cont
       assert.equal(personal.lit, true);
       assert.deepEqual(mappedBody.data.totals, { mistakes: 1, notes: 2, nodes: 3, litNodes: 1 });
 
+      const subjectList = await call(make("GET", "/api/v1/knowledge/subjects", bearer(user1.token)));
+      assert.equal(subjectList.status, 200);
+      assert.deepEqual(((await subjectList.json()) as Json).data.subjects, [
+        { subjectId: "math-limits", displayName: "高等数学", unit: "极限单元" },
+      ]);
+
+      // 只读个人资产投影：同一会话、按真实 userId 隔离，仅返回已保存且未归档的关联。
+      const projected = await call(make("GET", "/api/v1/knowledge/personal-assets?subjectId=math-limits", bearer(user1.token)));
+      assert.equal(projected.status, 200);
+      const projectedBody = (await projected.json()) as Json;
+      assert.equal(projectedBody.data.subjectId, "math-limits");
+      assert.deepEqual(
+        projectedBody.data.assets.map((item: Json) => [item.id, item.kind, item.status, item.nodeIds, item.text]),
+        [
+          ["m-1", "mistake", "saved", ["limits.function"], undefined],
+          ["n-1", "note", "saved", ["limits.function"], undefined],
+          ["pu-1", "understanding", "saved", ["limits.function"], "我的理解"],
+        ],
+      );
+      const projectedOther = await call(make("GET", "/api/v1/knowledge/personal-assets?subjectId=math-limits", bearer(user2.token)));
+      assert.equal(projectedOther.status, 200);
+      assert.deepEqual(((await projectedOther.json()) as Json).data.assets, []);
+      await expectError(await call(make("GET", "/api/v1/knowledge/personal-assets?subjectId=../other", bearer(user1.token))), 400, "INVALID_REQUEST");
+      await expectError(await call(make("GET", "/api/v1/knowledge/personal-assets?subjectId=math-limits")), 401, "SESSION_INVALID");
+
       const other = await call(make("GET", "/api/v1/knowledge", bearer(user2.token)));
       const otherBody = (await other.json()) as Json;
       assert.deepEqual(otherBody.data.totals, { mistakes: 0, notes: 0, nodes: 3, litNodes: 0 });
@@ -416,7 +441,9 @@ test("W4 knowledge HTTP uses shared auth, isolated SQLite, and preserves W4 cont
   } finally {
     closeKnowledgeRuntime();
     await prisma.$disconnect().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    // A Windows file lock during failure cleanup must not replace the real
+    // assertion error. Successful runs still remove the isolated directory.
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined);
   }
 });
 

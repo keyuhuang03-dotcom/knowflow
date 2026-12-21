@@ -1028,6 +1028,16 @@ export function createKnowledgeService(db, { authenticate, roleResolver, subject
         const identity = await requireAuth(request);
         return await handleVersions(request, identity);
       }
+      if (path === '/api/v1/knowledge/subjects') {
+        if (method !== 'GET') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'only GET is allowed', envelope);
+        return json(200, { data: { subjects: listSubjects(await requireAuth(request)) } });
+      }
+      if (path === '/api/v1/knowledge/personal-assets') {
+        if (method !== 'GET') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'only GET is allowed', envelope);
+        return json(200, { data: readPersonalAssets(await requireAuth(request), {
+          subjectId: url.searchParams.get('subjectId'),
+        }) });
+      }
       let match = path.match(/^\/api\/v1\/knowledge\/versions\/([^/]+)\/(catalog-operations|publish)$/);
       if (match) {
         const versionId = decodeURIComponent(match[1]);
@@ -1134,6 +1144,51 @@ export function createKnowledgeService(db, { authenticate, roleResolver, subject
       .get(identity.userId, kind, assetId);
     if (!asset) fail(404, 'RESOURCE_NOT_FOUND', 'personal asset not found for this account');
     return asset;
+  }
+
+  // 隔离候选的只读投影：仅返回当前隔离 W4 SQLite 内本人已保存的记录，用于
+  // 验证页面读取与权限边界。尚未接入 W3 权威资产表，不构成正式真源或 API 签核。
+  function readPersonalAssets(identity, { subjectId } = {}) {
+    if (!isId(subjectId)) fail(400, 'INVALID_REQUEST', 'subjectId is required');
+    const rows = db.prepare(`SELECT a.kind, a.id, a.subject_id
+      FROM asset a
+      WHERE a.user_id = ? AND a.subject_id = ? AND a.saved = 1 AND a.archived = 0
+      ORDER BY a.created_at, a.kind, a.id`).all(identity.userId, subjectId);
+    const links = db.prepare(`SELECT node_id FROM asset_node
+      WHERE user_id = ? AND kind = ? AND asset_id = ? ORDER BY node_id`);
+    const assets = rows.map((row) => ({
+      id: row.id,
+      kind: row.kind === 'note' ? 'note' : 'mistake',
+      status: 'saved',
+      nodeIds: links.all(identity.userId, row.kind, row.id).map((link) => link.node_id),
+    }));
+    const understanding = db.prepare(`SELECT pu.id, pu.node_id, pu.body
+      FROM personal_understanding pu
+      JOIN standard_node n ON n.id = pu.node_id
+      JOIN knowledge_system s ON s.id = n.system_id
+      WHERE pu.user_id = ? AND s.subject_id = ? AND pu.saved = 1
+        AND length(trim(pu.body)) > 0
+        AND EXISTS (SELECT 1 FROM knowledge_version_node kvn WHERE kvn.node_id = n.id)
+      ORDER BY pu.id`).all(identity.userId, subjectId);
+    for (const row of understanding) {
+      assets.push({ id: row.id, kind: 'understanding', status: 'saved', nodeIds: [row.node_id], text: row.body });
+    }
+    return { subjectId, assets };
+  }
+
+  // 隔离候选的只读学科入口，供 Android 切换学科。正式目录授权仍待签核。
+  function listSubjects(identity) {
+    return db.prepare(`SELECT s.subject_id AS subjectId, s.name AS systemName,
+        r.display_name AS displayName, r.unit AS unit
+      FROM knowledge_system s LEFT JOIN subject_ref r ON r.subject_key = s.subject_id
+      WHERE s.is_active = 1 AND s.current_version_id IS NOT NULL
+      ORDER BY s.subject_id`).all()
+      .filter((row) => typeof subjectAccess !== 'function' || subjectAccess(identity, row.subjectId))
+      .map((row) => ({
+        subjectId: row.subjectId,
+        displayName: row.displayName ?? row.systemName,
+        unit: row.unit ?? '',
+      }));
   }
 
   function linkAsset(identity, input = {}) {
@@ -1315,6 +1370,8 @@ export function createKnowledgeService(db, { authenticate, roleResolver, subject
       const context = resolveReadContext(db, url, identity, subjectAccess);
       return buildGraphDto(db, identity, context.system, context.versionRow);
     },
+    readPersonalAssets,
+    listSubjects,
   };
 }
 

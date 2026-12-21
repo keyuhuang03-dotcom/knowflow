@@ -30,6 +30,8 @@ export interface KnowledgeService {
   registerSubjectRef(identity: KnowledgeIdentity, input: Record<string, unknown>): unknown;
   restoreVersionAsDraft(identity: KnowledgeIdentity, input: Record<string, unknown>): unknown;
   readGraph(identity: KnowledgeIdentity, input?: Record<string, unknown>): unknown;
+  readPersonalAssets(identity: KnowledgeIdentity, input?: { subjectId?: string }): unknown;
+  listSubjects(identity: KnowledgeIdentity): unknown;
 }
 
 export class KnowledgeServiceError extends Error {
