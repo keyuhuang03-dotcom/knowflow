@@ -396,6 +396,23 @@ test("W4 knowledge HTTP uses shared auth, isolated SQLite, and preserves W4 cont
     const afterRollbackBody = (await afterRollback.json()) as Json;
     assert.equal(afterRollbackBody.data.nodes[0].title, "函数极限");
     assert.equal(afterRollbackBody.data.versionId, rollbackDraft.id);
+
+    // 撤销环境管理员白名单：历史 app_user.role=admin 不得延续权限，实际 HTTP 管理写接口立即 403。
+    const beforeRevoke = getKnowledgeRuntime().db.prepare("SELECT role FROM app_user WHERE id = ?")
+      .get(admin.id) as { role: string } | undefined;
+    assert.equal(beforeRevoke?.role, "admin");
+    delete process.env.W4_KNOWLEDGE_ADMIN_IDS;
+    const revokedImport = await importCall(
+      writeHeaders(admin.id, admin.token, { "idempotency-key": key }),
+    );
+    await expectError(revokedImport, 403, "FORBIDDEN");
+    const afterRevoke = getKnowledgeRuntime().db.prepare("SELECT role FROM app_user WHERE id = ?")
+      .get(admin.id) as { role: string } | undefined;
+    assert.equal(afterRevoke?.role, "user");
+    process.env.W4_KNOWLEDGE_ADMIN_IDS = admin.id;
+    assert.equal((await importCall(
+      writeHeaders(admin.id, admin.token, { "idempotency-key": key }),
+    )).status, 200);
   } finally {
     closeKnowledgeRuntime();
     await prisma.$disconnect().catch(() => undefined);
