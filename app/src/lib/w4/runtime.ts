@@ -177,6 +177,47 @@ function resolveRole(db: KnowledgeDatabase, userId: string) {
   return role;
 }
 
+// 联合候选的唯一错题权威源：W3 Prisma 的 AccountMistake/AccountMistakeNode。
+// 只在显式启用时读取；独立 W4 夹具模式不打开 W3 数据库，也不写回任何 W3 表。
+function readCanonicalMistakesFromW3(userId: string, subjectId: string) {
+  const raw = process.env.DATABASE_URL?.trim();
+  if (!raw || !/^file:/i.test(raw)) throw new Error("canonical W3 database is not configured");
+  const file = sqliteUrlPath(raw);
+  if (!file || file === ":memory:") throw new Error("canonical W3 database is not available");
+  let dbPath: string;
+  if (path.isAbsolute(file)) {
+    dbPath = path.resolve(file);
+  } else {
+    const fromSchemaDirectory = path.resolve(process.cwd(), "prisma", file);
+    dbPath = existsSync(fromSchemaDirectory) ? fromSchemaDirectory : path.resolve(process.cwd(), file);
+  }
+  if (!existsSync(dbPath)) throw new Error("canonical W3 database does not exist");
+  const DatabaseSync = loadDatabaseSync();
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    if (!db.prepare("SELECT 1 AS present FROM Subject WHERE id = ?").get(subjectId)) {
+      throw new Error("canonical W3 subject does not exist");
+    }
+    const rows = db.prepare(`SELECT m.id
+      FROM AccountMistake m
+      WHERE m.userId = ? AND EXISTS (
+        SELECT 1 FROM AccountMistakeNode l JOIN KnowledgeNode n ON n.id = l.nodeId
+        WHERE l.mistakeId = m.id AND n.subjectId = ?
+      )
+      ORDER BY m.createdAt, m.id`).all(userId, subjectId);
+    return rows.map((row) => ({
+      id: String(row.id),
+      nodeIds: db.prepare(`SELECT l.nodeId
+        FROM AccountMistakeNode l JOIN KnowledgeNode n ON n.id = l.nodeId
+        WHERE l.mistakeId = ? AND n.subjectId = ?
+        ORDER BY l.nodeId`).all(row.id, subjectId).map((link) => String(link.nodeId)),
+    }));
+  } finally {
+    db.close();
+  }
+}
+
 function openRuntime(dbPath: string): KnowledgeRuntime {
   mkdirSync(path.dirname(dbPath), { recursive: true });
   const DatabaseSync = loadDatabaseSync();
@@ -192,6 +233,9 @@ function openRuntime(dbPath: string): KnowledgeRuntime {
   const service = createKnowledgeService(db, {
     authenticate: async (request: Request) => authenticatedRequests.get(request) ?? null,
     roleResolver: (userId: string) => resolveRole(db, userId),
+    canonicalMistakeReader: process.env.W4_KNOWLEDGE_ASSET_SOURCE === "w3"
+      ? readCanonicalMistakesFromW3
+      : undefined,
     errorEnvelope: "w3",
   });
   return { db, service, dbPath };

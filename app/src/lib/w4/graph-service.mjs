@@ -279,17 +279,19 @@ function nodeStats(db, userId, subjectId, nodeId) {
   return { mistakeCount, linkedNoteCount, hasUnderstanding: Boolean(understanding) };
 }
 
-function buildNodeDto(db, userId, system, versionRow, node, position) {
+function buildNodeDto(db, userId, system, versionRow, node, position, canonicalCounts = null) {
   const stats = nodeStats(db, userId, system.subject_id, node.id);
+  // 联合候选：错题计数仅取 W3 权威记录，与 W4 隔离夹具的个人理解/笔记统计分开。
+  const mistakeCount = canonicalCounts === null ? stats.mistakeCount : (canonicalCounts.get(node.id) ?? 0);
   const noteCount = stats.linkedNoteCount + (stats.hasUnderstanding ? 1 : 0);
-  const lit = stats.mistakeCount > 0 || noteCount > 0 || stats.hasUnderstanding;
+  const lit = mistakeCount > 0 || noteCount > 0 || stats.hasUnderstanding;
   return {
     id: node.id,
     position,
     title: node.title,
     definition: node.definition,
     formula: node.formula,
-    mistakeCount: stats.mistakeCount,
+    mistakeCount,
     noteCount,
     hasUnderstanding: stats.hasUnderstanding,
     lit,
@@ -300,16 +302,41 @@ function buildNodeDto(db, userId, system, versionRow, node, position) {
   };
 }
 
-function buildGraphDto(db, identity, system, versionRow) {
+function readCanonicalMistakes(db, identity, system, reader) {
+  if (typeof reader !== 'function') return null;
+  const mapping = db.prepare('SELECT w3_subject_id FROM subject_ref WHERE subject_key = ?').get(system.subject_id);
+  // 联合候选允许目录直接使用 W3 Subject.id；若登记了别名则仍按映射读取对应 W3 学科。
+  const w3SubjectId = mapping?.w3_subject_id ?? system.subject_id;
+  if (typeof w3SubjectId !== 'string') {
+    fail(503, 'ASSET_SOURCE_UNAVAILABLE', 'canonical W3 subject mapping is missing');
+  }
+  let rows;
+  try {
+    rows = reader(identity.userId, w3SubjectId);
+  } catch {
+    fail(503, 'ASSET_SOURCE_UNAVAILABLE', 'canonical W3 asset source is unavailable');
+  }
+  if (!Array.isArray(rows)) fail(503, 'ASSET_SOURCE_UNAVAILABLE', 'canonical W3 asset source is unavailable');
+  const counts = new Map();
+  for (const row of rows) {
+    for (const nodeId of row.nodeIds) counts.set(nodeId, (counts.get(nodeId) ?? 0) + 1);
+  }
+  return { rows, counts };
+}
+
+function buildGraphDto(db, identity, system, versionRow, canonicalMistakeReader = null) {
   const snapshot = loadSnapshot(db, versionRow.id);
   if (snapshot.nodes.length === 0) fail(404, 'RESOURCE_NOT_FOUND', 'knowledge version has no nodes');
   const ordered = orderNodes(snapshot.nodes);
   validateEdges(snapshot.edges, new Set(ordered.map((node) => node.id)));
-  const nodes = ordered.map((node, index) => buildNodeDto(db, identity.userId, system, versionRow, node, index + 1));
+  const canonical = readCanonicalMistakes(db, identity, system, canonicalMistakeReader);
+  const nodes = ordered.map((node, index) => buildNodeDto(
+    db, identity.userId, system, versionRow, node, index + 1, canonical ? canonical.counts : null,
+  ));
   const independentNotes = Number(db.prepare(`SELECT COUNT(*) AS count FROM asset
     WHERE user_id = ? AND kind = 'note' AND subject_id = ? AND saved = 1 AND archived = 0`)
     .get(identity.userId, system.subject_id).count);
-  const mistakes = Number(db.prepare(`SELECT COUNT(*) AS count FROM asset
+  const mistakes = canonical ? canonical.rows.length : Number(db.prepare(`SELECT COUNT(*) AS count FROM asset
     WHERE user_id = ? AND kind = 'mistake' AND subject_id = ? AND saved = 1 AND archived = 0`)
     .get(identity.userId, system.subject_id).count);
   // D8/D29 统一：首页笔记 = 当前学科（按 subject，不按 system/版本）已保存独立笔记
@@ -821,13 +848,18 @@ function validateCatalogOperation(operation, index) {
   }
 }
 
-export function createKnowledgeService(db, { authenticate, roleResolver, subjectAccess, errorEnvelope = 'w4' } = {}) {
+export function createKnowledgeService(
+  db, { authenticate, roleResolver, subjectAccess, canonicalMistakeReader, errorEnvelope = 'w4' } = {},
+) {
   if (typeof authenticate !== 'function') throw new TypeError('authenticate function is required');
   if (roleResolver !== undefined && typeof roleResolver !== 'function') {
     throw new TypeError('roleResolver must be a function when provided');
   }
   if (subjectAccess !== undefined && typeof subjectAccess !== 'function') {
     throw new TypeError('subjectAccess must be a function when provided');
+  }
+  if (canonicalMistakeReader !== undefined && typeof canonicalMistakeReader !== 'function') {
+    throw new TypeError('canonicalMistakeReader must be a function when provided');
   }
   if (errorEnvelope !== 'w4' && errorEnvelope !== 'w3') {
     throw new TypeError("errorEnvelope must be 'w4' or 'w3'");
@@ -1052,11 +1084,13 @@ export function createKnowledgeService(db, { authenticate, roleResolver, subject
         const identity = await requireAuth(request);
         const context = resolveReadContext(db, url, identity, subjectAccess);
         if (match[1] === undefined) {
-          return json(200, { data: buildGraphDto(db, identity, context.system, context.versionRow) });
+          return json(200, {
+            data: buildGraphDto(db, identity, context.system, context.versionRow, canonicalMistakeReader),
+          });
         }
         const nodeId = decodeURIComponent(match[1]);
         if (!isId(nodeId)) return errorResponse(404, 'RESOURCE_NOT_FOUND', undefined, envelope);
-        const graph = buildGraphDto(db, identity, context.system, context.versionRow);
+        const graph = buildGraphDto(db, identity, context.system, context.versionRow, canonicalMistakeReader);
         const node = graph.nodes.find((item) => item.id === nodeId);
         if (!node) return errorResponse(404, 'RESOURCE_NOT_FOUND', 'knowledge node not found in this version', envelope);
         return json(200, { data: node });
@@ -1150,6 +1184,22 @@ export function createKnowledgeService(db, { authenticate, roleResolver, subject
   // 验证页面读取与权限边界。尚未接入 W3 权威资产表，不构成正式真源或 API 签核。
   function readPersonalAssets(identity, { subjectId } = {}) {
     if (!isId(subjectId)) fail(400, 'INVALID_REQUEST', 'subjectId is required');
+    if (typeof canonicalMistakeReader === 'function') {
+      // 联合候选的唯一错题真源：W3 AccountMistake + 人工确认的节点关系。
+      // 此模式不返回 W4 隔离夹具的错题/笔记/理解，避免同一用户看到两套资产。
+      const alias = db.prepare('SELECT subject_key FROM subject_ref WHERE w3_subject_id = ?').get(subjectId);
+      const localSubjectId = alias ? alias.subject_key : subjectId;
+      const canonical = readCanonicalMistakes(db, identity, { subject_id: localSubjectId }, canonicalMistakeReader);
+      return {
+        subjectId: localSubjectId,
+        assets: canonical.rows.map((row) => ({
+          id: row.id,
+          kind: 'mistake',
+          status: 'saved',
+          nodeIds: row.nodeIds,
+        })),
+      };
+    }
     const rows = db.prepare(`SELECT a.kind, a.id, a.subject_id
       FROM asset a
       WHERE a.user_id = ? AND a.subject_id = ? AND a.saved = 1 AND a.archived = 0
@@ -1368,7 +1418,7 @@ export function createKnowledgeService(db, { authenticate, roleResolver, subject
       if (systemId !== undefined) url.searchParams.set('systemId', systemId);
       if (version !== undefined) url.searchParams.set('version', String(version));
       const context = resolveReadContext(db, url, identity, subjectAccess);
-      return buildGraphDto(db, identity, context.system, context.versionRow);
+      return buildGraphDto(db, identity, context.system, context.versionRow, canonicalMistakeReader);
     },
     readPersonalAssets,
     listSubjects,

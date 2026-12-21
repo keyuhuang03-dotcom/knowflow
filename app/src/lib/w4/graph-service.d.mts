@@ -17,6 +17,10 @@ export interface KnowledgeServiceOptions {
   authenticate: (request: Request) => Promise<unknown> | unknown;
   roleResolver?: (userId: string, raw: unknown) => Promise<string> | string;
   subjectAccess?: (identity: KnowledgeIdentity, subjectKey: string) => boolean;
+  canonicalMistakeReader?: (userId: string, w3SubjectId: string) => Array<{
+    id: string;
+    nodeIds: string[];
+  }>;
   errorEnvelope?: "w4" | "w3";
 }
 

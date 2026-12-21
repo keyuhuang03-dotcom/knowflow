@@ -1,0 +1,311 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
+  DatabaseSync: new (path: string) => {
+    exec(sql: string): void;
+    prepare(sql: string): {
+      all(...params: unknown[]): Record<string, unknown>[];
+      run(...params: unknown[]): unknown;
+    };
+    close(): void;
+  };
+};
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = Record<string, any>;
+
+const BASE = "https://web.example.test";
+const PASSWORD = " Joint Canonical Fixture Pass 2026! ";
+const NODE_A = "limits-function";
+const NODE_B = "limits-sides";
+const NODE_C = "limits-rules";
+const SUBJECT_KEY = "math-canonical-local";
+
+function make(method: string, path: string, headers: HeadersInit = {}, body?: unknown) {
+  const requestHeaders = new Headers(headers);
+  if (body !== undefined) requestHeaders.set("content-type", "application/json");
+  return new Request(BASE + path, {
+    method,
+    headers: requestHeaders,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+const writeHeaders = (auth: { token: string; id: string }) => ({
+  authorization: `Bearer ${auth.token}`,
+  "x-expected-user-id": auth.id,
+});
+
+test("W3 confirmed mistakes are the single W4 mistake source, with owner isolation and version-safe links", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "knowflow-w3-w4-chain-"));
+  const w3Path = join(dir, "w3.sqlite");
+  const w4Path = join(dir, "w4.sqlite");
+  process.env.DATABASE_URL = "file:" + w3Path.replaceAll("\\", "/");
+  process.env.W2_AUTH_PROFILE = "integration";
+  process.env.AUTH_TRUST_PROXY_IP = "true";
+  process.env.APP_ORIGIN = BASE;
+  process.env.W4_KNOWLEDGE_DB_PATH = w4Path;
+  process.env.W4_KNOWLEDGE_ASSET_SOURCE = "w3";
+  delete process.env.W4_KNOWLEDGE_ADMIN_IDS;
+  delete process.env.W4_KNOWLEDGE_READONLY_IDS;
+
+  const migrations = (await readdir(new URL("../prisma/migrations/", import.meta.url), { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  const fixture = new DatabaseSync(w3Path);
+  try {
+    for (const name of migrations) {
+      const sql = await readFile(new URL(`../prisma/migrations/${name}/migration.sql`, import.meta.url), "utf8");
+      fixture.exec(sql);
+    }
+  } finally {
+    fixture.close();
+  }
+
+  const { prisma } = await import("../src/lib/prisma");
+  const { POST: register } = await import("../src/app/api/v1/auth/register/route");
+  const knowledgeRoute = await import("../src/app/api/v1/knowledge/[[...path]]/route");
+  const mistakeRoute = await import("../src/app/api/mistakes/route");
+  const { createOwned } = await import("../src/lib/account-mistakes");
+  const { closeKnowledgeRuntime } = await import("../src/lib/w4/runtime");
+  const ctx = { params: Promise.resolve({ path: [] as string[] }) };
+
+  async function signup(username: string) {
+    const response = await register(make("POST", "/api/v1/auth/register", {}, { username, password: PASSWORD }));
+    assert.equal(response.status, 201);
+    const data = ((await response.json()) as Json).data;
+    return { token: data.accessToken as string, id: data.user.id as string };
+  }
+  const graph = (auth: { token: string }, query = "") => knowledgeRoute.GET(
+    make("GET", `/api/v1/knowledge${query}`, bearer(auth.token)), ctx,
+  );
+  const assets = (auth: { token: string }, subjectId: string) => knowledgeRoute.GET(
+    make("GET", `/api/v1/knowledge/personal-assets?subjectId=${subjectId}`, bearer(auth.token)), ctx,
+  );
+  const mistakes = (auth: { token: string }) => mistakeRoute.GET(
+    make("GET", "/api/mistakes", bearer(auth.token)),
+  );
+  const create = (auth: { token: string; id: string }, body: unknown) => mistakeRoute.POST(
+    make("POST", "/api/mistakes", writeHeaders(auth), body),
+  );
+  const confirmed = (subjectId: string, actionId: string, nodeIds: string[], title: string, content: string) => ({
+    title, content, userNote: `note:${title}`, source: "proofread",
+    confirmed: true, subjectId, nodeIds, clientActionId: actionId,
+  });
+  const counts = async () => ({
+    mistakes: Number((await prisma.$queryRaw<Array<{ n: bigint }>>`SELECT count(*) AS n FROM AccountMistake`)[0].n),
+    links: Number((await prisma.$queryRaw<Array<{ n: bigint }>>`SELECT count(*) AS n FROM AccountMistakeNode`)[0].n),
+    confirmations: Number((await prisma.$queryRaw<Array<{ n: bigint }>>`
+      SELECT count(*) AS n FROM AccountMistakeConfirmation`)[0].n),
+  });
+
+  try {
+    const admin = await signup("chain-admin");
+    const owner = await signup("chain-owner");
+    const other = await signup("chain-other");
+    process.env.W4_KNOWLEDGE_ADMIN_IDS = admin.id;
+
+    const subject = await prisma.subject.create({ data: { id: "w3-subject-canonical-001", name: "高等数学·极限" } });
+    const chapter = await prisma.chapter.create({ data: { subjectId: subject.id, name: "极限" } });
+    for (const [index, id] of [NODE_A, NODE_B, NODE_C].entries()) {
+      await prisma.knowledgeNode.create({
+        data: { id, subjectId: subject.id, chapterId: chapter.id, name: `知识点 ${index + 1}` },
+      });
+    }
+
+    const nodes = [
+      { id: NODE_A, externalKey: "limits:function", title: "函数极限", definition: "函数变化趋势", formula: "lim f(x)", parentId: null, order: 0 },
+      { id: NODE_B, externalKey: "limits:sides", title: "左右极限", definition: "左右趋近", formula: "f(x+)", parentId: NODE_A, order: 10 },
+      { id: NODE_C, externalKey: "limits:rules", title: "运算法则", definition: "四则运算", formula: "lim(f+g)", parentId: NODE_A, order: 20 },
+    ];
+    const importBody = (publish: boolean, ref: string) => ({
+      mode: "replace", publish,
+      source: { kind: "fixture", ref },
+      system: { key: "math-canonical", subjectId: SUBJECT_KEY, name: "高等数学·联合候选" },
+      nodes: publish ? nodes : nodes.map((node) => node.id === NODE_A ? { ...node, title: "函数极限（修订）" } : node),
+      edges: [{ id: "edge-related", sourceId: NODE_B, targetId: NODE_C, kind: "related" }],
+    });
+    const importKnowledge = (key: string, body: unknown) => knowledgeRoute.POST(
+      make("POST", "/api/v1/knowledge/imports", { ...writeHeaders(admin), "idempotency-key": key }, body), ctx,
+    );
+
+    const v1Response = await importKnowledge("canonical-import-v1", importBody(true, "canonical-fixture-v1"));
+    assert.equal(v1Response.status, 201);
+    const v1 = ((await v1Response.json()) as Json).data;
+    const v1Id = v1.version.id as string;
+    const graphPath = `?subjectId=${subject.id}`;
+    // 登记已签核接口之外的诊断映射（不新增管理 HTTP 接口）；联合候选测试显式验证两种键的解析。
+    const mappingDb = new DatabaseSync(w4Path);
+    try {
+      mappingDb.prepare(`INSERT INTO subject_ref(subject_key, w3_subject_id, display_name, unit, created_at)
+        VALUES (?, ?, ?, NULL, ?)`).run(SUBJECT_KEY, subject.id, "高等数学·联合候选", new Date().toISOString());
+    } finally {
+      mappingDb.close();
+    }
+
+    const before = await graph(owner, graphPath);
+    assert.equal(before.status, 200);
+    const beforeBody = ((await before.json()) as Json).data;
+    // 显式 subject_ref 把 W4 本地 key 映射到真实 W3 Subject.id；稳定节点 ID 直接一致。
+    assert.equal(beforeBody.subjectId, SUBJECT_KEY);
+    assert.equal(beforeBody.subjectRef.subjectKey, SUBJECT_KEY);
+    assert.equal(beforeBody.subjectRef.w3SubjectId, subject.id);
+    assert.deepEqual(beforeBody.nodes.map((node: Json) => node.id), [NODE_A, NODE_B, NODE_C]);
+    assert.deepEqual(beforeBody.totals, { mistakes: 0, notes: 0, nodes: 3, litNodes: 0 });
+    const emptyAssets = await assets(owner, subject.id);
+    assert.equal(emptyAssets.status, 200);
+    assert.deepEqual(((await emptyAssets.json()) as Json).data.assets, []);
+
+    // 同一账号的重复确认回放同一错题；正文只写 W3 权威表，节点关系一次保存两个节点。
+    const first = await create(owner, confirmed(subject.id, "chain-action-0001", [NODE_A, NODE_B], "第一次错题", "第一次错题正文"));
+    assert.equal(first.status, 201);
+    const firstRow = (await first.json()) as Json;
+    assert.equal(firstRow.knowledgeNodeIds.includes(NODE_A), true);
+    assert.equal(firstRow.knowledgeNodeIds.includes(NODE_B), true);
+    assert.equal(firstRow.linksConfirmed, true);
+    assert.equal(firstRow.idempotencyReplay, false);
+    const replay = await create(owner, confirmed(subject.id, "chain-action-0001", [NODE_A, NODE_B], "第一次错题", "第一次错题正文"));
+    assert.equal(replay.status, 200);
+    const replayRow = (await replay.json()) as Json;
+    assert.equal(replayRow.id, firstRow.id);
+    assert.equal(replayRow.idempotencyReplay, true);
+    assert.deepEqual(await counts(), { mistakes: 1, links: 2, confirmations: 1 });
+
+    const conflict = await create(owner, confirmed(subject.id, "chain-action-0001", [NODE_A, NODE_B], "不同题面", "不同内容"));
+    assert.equal(conflict.status, 409);
+    assert.equal(((await conflict.json()) as Json).error.code, "IDEMPOTENCY_CONFLICT");
+    const duplicateNode = await create(owner, confirmed(subject.id, "chain-action-dupe", [NODE_A, NODE_A], "重复节点", "应拒绝"));
+    assert.equal(duplicateNode.status, 400);
+    assert.deepEqual(await counts(), { mistakes: 1, links: 2, confirmations: 1 });
+
+    // 第二道错题只关联 NODE_A。首页 mistakes=2（按错题 ID 去重），
+    // 节点统计合计 3 个关联；两者不是同一口径。
+    const second = await create(owner, confirmed(subject.id, "chain-action-0002", [NODE_A], "第二次错题", "第二次错题正文"));
+    assert.equal(second.status, 201);
+    const secondRow = (await second.json()) as Json;
+    const after = await graph(owner, graphPath);
+    assert.equal(after.status, 200);
+    const afterBody = ((await after.json()) as Json).data;
+    const stats = Object.fromEntries(afterBody.nodes.map((node: Json) => [
+      node.id, { mistakeCount: node.mistakeCount, noteCount: node.noteCount, hasUnderstanding: node.hasUnderstanding, lit: node.lit },
+    ]));
+    assert.deepEqual(stats, {
+      [NODE_A]: { mistakeCount: 2, noteCount: 0, hasUnderstanding: false, lit: true },
+      [NODE_B]: { mistakeCount: 1, noteCount: 0, hasUnderstanding: false, lit: true },
+      [NODE_C]: { mistakeCount: 0, noteCount: 0, hasUnderstanding: false, lit: false },
+    });
+    assert.deepEqual(afterBody.totals, { mistakes: 2, notes: 0, nodes: 3, litNodes: 2 });
+    const list = (await (await mistakes(owner)).json()) as Json[];
+    assert.equal(list.length, 2);
+    assert.deepEqual(new Set(list.map((item) => item.id)), new Set([firstRow.id, secondRow.id]));
+
+    const projected = await assets(owner, subject.id);
+    assert.equal(projected.status, 200);
+    const projectedBody = ((await projected.json()) as Json).data;
+    assert.equal(projectedBody.subjectId, SUBJECT_KEY);
+    // 与 Android KnowledgeAssetDto 对齐：W4 只投影元数据，不把错题正文塞入 text(该字段仅属于 understanding)。
+    assert.equal(projectedBody.assets.every((item: Json) => Object.keys(item).sort().join(",") === "id,kind,nodeIds,status"), true);
+    const localKeyProjected = await assets(owner, SUBJECT_KEY);
+    assert.equal(localKeyProjected.status, 200);
+    assert.deepEqual(((await localKeyProjected.json()) as Json).data.assets, projectedBody.assets);
+    projectedBody.assets.sort((left: Json, right: Json) => JSON.stringify([left.kind, left.status, left.nodeIds])
+      .localeCompare(JSON.stringify([right.kind, right.status, right.nodeIds])));
+    assert.deepEqual(
+      projectedBody.assets.map((item: Json) => [item.kind, item.status, item.nodeIds]),
+      [["mistake", "saved", [NODE_A]], ["mistake", "saved", [NODE_A, NODE_B]]]
+        .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
+    );
+    // 别名查询仍归一为同一 local subjectId 和同一批权威记录。
+    const mappedRead = await graph(owner, `?subjectId=${subject.id}`);
+    assert.equal(mappedRead.status, 200);
+    assert.deepEqual(((await mappedRead.json()) as Json).data.totals, afterBody.totals);
+
+    // 真实 User.id 隔离：另一账号看到空资产/零统计；即使复用同一 clientActionId 也只写自己的记录。
+    const otherGraph = await graph(other, graphPath);
+    assert.equal(otherGraph.status, 200);
+    assert.deepEqual(((await otherGraph.json()) as Json).data.totals, { mistakes: 0, notes: 0, nodes: 3, litNodes: 0 });
+    assert.deepEqual(((await (await assets(other, subject.id)).json()) as Json).data.assets, []);
+    assert.deepEqual(await (await mistakes(other)).json(), []);
+    const otherSave = await create(other, confirmed(subject.id, "chain-action-0001", [NODE_B, NODE_C], "其他账号错题", "其他账号正文"));
+    assert.equal(otherSave.status, 201);
+    const otherRow = (await otherSave.json()) as Json;
+    assert.notEqual(otherRow.id, firstRow.id);
+    assert.deepEqual(((await (await mistakes(other)).json()) as Json[]).map((item) => item.id), [otherRow.id]);
+    assert.deepEqual(
+      ((await (await assets(other, subject.id)).json()) as Json).data.assets.map((item: Json) => item.nodeIds),
+      [[NODE_B, NODE_C].sort()],
+    );
+    assert.deepEqual(((await (await graph(other, graphPath)).json()) as Json).data.totals, { mistakes: 1, notes: 0, nodes: 3, litNodes: 2 });
+    const ownerStill = ((await (await graph(owner, graphPath)).json()) as Json).data;
+    assert.equal(ownerStill.totals.mistakes, 2);
+    assert.deepEqual(ownerStill.nodes.map((node: Json) => node.mistakeCount), [2, 1, 0]);
+
+    // 事务最后一步（确认记录）故障：此前插入的错题正文与全部节点关系一并回滚。
+    const beforeFault = await counts();
+    const faultBody = confirmed(subject.id, "chain-action-fault", [NODE_A, NODE_C], "事务失败错题", "不得留下半成品");
+    await prisma.$executeRawUnsafe(`CREATE TRIGGER canonical_confirmation_fault
+      BEFORE INSERT ON AccountMistakeConfirmation WHEN NEW.actionId = 'chain-action-fault'
+      BEGIN SELECT RAISE(ABORT, 'synthetic confirmation write fault'); END`);
+    try {
+      await assert.rejects(() => createOwned(
+        make("POST", "/api/mistakes", writeHeaders(owner), faultBody), owner.id,
+      ));
+    } finally {
+      await prisma.$executeRawUnsafe("DROP TRIGGER canonical_confirmation_fault");
+    }
+    assert.deepEqual(await counts(), beforeFault);
+    const faultRows = await prisma.$queryRaw<Array<{ n: bigint }>>`
+      SELECT count(*) AS n FROM AccountMistake WHERE title = '事务失败错题'`;
+    assert.equal(Number(faultRows[0].n), 0);
+    const ownerAfterFault = ((await (await graph(owner, graphPath)).json()) as Json).data;
+    assert.deepEqual(ownerAfterFault.totals, ownerStill.totals);
+    assert.equal((await graph(owner, graphPath)).status, 200);
+    const retryAfterFault = await create(owner, faultBody);
+    assert.equal(retryAfterFault.status, 201);
+    assert.equal(((await retryAfterFault.json()) as Json).linksConfirmed, true);
+    assert.deepEqual(await counts(), { mistakes: beforeFault.mistakes + 1, links: beforeFault.links + 2, confirmations: beforeFault.confirmations + 1 });
+
+    // 新 W4 目录版本只改标题、保留节点稳定 ID；已发布 v1 不可变，历史版本与当前版本读取同一 W3 关系。
+    const v2Draft = await importKnowledge("canonical-import-v2", importBody(false, "canonical-fixture-v2"));
+    assert.equal(v2Draft.status, 201);
+    const v2Id = ((await v2Draft.json()) as Json).data.version.id as string;
+    assert.notEqual(v2Id, v1Id);
+    const immutable = await knowledgeRoute.POST(
+      make("POST", `/api/v1/knowledge/versions/${v1Id}/catalog-operations`, writeHeaders(admin),
+        { expectedRevision: 1, operations: [{ nodeId: NODE_A, title: "不应改写历史" }] }), ctx,
+    );
+    assert.equal(immutable.status, 409);
+    assert.equal(((await immutable.json()) as Json).error.code, "VERSION_IMMUTABLE");
+    const publish = await knowledgeRoute.POST(
+      make("POST", `/api/v1/knowledge/versions/${v2Id}/publish`, writeHeaders(admin), { expectedRevision: 1 }), ctx,
+    );
+    assert.equal(publish.status, 200);
+    const historical = ((await (await graph(owner, `${graphPath}&version=1`)).json()) as Json).data;
+    assert.equal(historical.versionId, v1Id);
+    assert.equal(historical.nodes.find((node: Json) => node.id === NODE_A).title, "函数极限");
+    assert.equal(historical.totals.mistakes, 3);
+    assert.deepEqual(historical.nodes.map((node: Json) => node.mistakeCount), [3, 1, 1]);
+    const current = ((await (await graph(owner, graphPath)).json()) as Json).data;
+    assert.equal(current.versionId, v2Id);
+    assert.equal(current.nodes.find((node: Json) => node.id === NODE_A).title, "函数极限（修订）");
+    assert.deepEqual(current.nodes.map((node: Json) => node.id), [NODE_A, NODE_B, NODE_C]);
+    assert.equal(current.totals.mistakes, 3);
+    assert.deepEqual(current.nodes.map((node: Json) => node.mistakeCount), [3, 1, 1]);
+    const allLinks = await prisma.$queryRaw<Array<{ mistakeId: string; nodeId: string; title: string }>>`
+      SELECT l.mistakeId, l.nodeId, m.title FROM AccountMistakeNode l
+      JOIN AccountMistake m ON m.id = l.mistakeId WHERE m.userId = ${owner.id} ORDER BY m.title, l.nodeId`;
+    assert.equal(allLinks.length, 5);
+    assert.equal(allLinks.every((link) => [NODE_A, NODE_B, NODE_C].includes(link.nodeId)), true);
+    assert.equal(allLinks.some((link) => link.title === "事务失败错题" && link.nodeId === NODE_C), true);
+  } finally {
+    closeKnowledgeRuntime();
+    await prisma.$disconnect();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
