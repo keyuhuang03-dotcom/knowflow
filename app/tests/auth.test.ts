@@ -75,12 +75,46 @@ test("all business API and uploaded-file exports carry independent access guards
       assert.doesNotMatch(source, /if \(!request\.headers\.get\("authorization"\)\)/, p);
       continue;
     }
+    if (route === "src/app/api/v1/knowledge/[[...path]]/route.ts") {
+      // W4 共享账号守卫：所有导出方法必须指向同一个 withAccountAccess 包装的 handler。
+      assert.match(source, /import \{ withAccountAccess \} from "@\/lib\/auth-v1";/, p);
+      assert.match(source, /const handler = withAccountAccess<\[RouteContext\]>\(invalidSession, owned\);/, p);
+      const exportBlock = source.match(/export\s*\{([^}]+)\}\s*;/);
+      assert.ok(exportBlock, p);
+      const aliases = [...exportBlock[1].matchAll(/\b(\w+)\s+as\s+(GET|POST|PUT|PATCH|DELETE)\b/g)];
+      assert.deepEqual(aliases.map(m => m[2]).sort(), ["DELETE", "GET", "PATCH", "POST", "PUT"], p);
+      for (const alias of aliases) assert.equal(alias[1], "handler", p);
+      continue;
+    }
     const isDual = /^src\/app\/api\/mistakes\/(?:\[id\]\/)?route\.ts$/.test(p.replaceAll("\\", "/"));
     assert.match(source, isDual
       ? /export const (GET|POST|PUT|PATCH|DELETE) = withAccountAccess\(withAccess\(/
       : /export const (GET|POST|PUT|PATCH|DELETE) = withAccess\(/, p);
   }
   assert.ok(routes.length > 20);
+});
+test("every exported W4 knowledge HTTP method is rejected by the shared session guard without credentials", async () => {
+  const route = await import("../src/app/api/v1/knowledge/[[...path]]/route");
+  const methods = ["DELETE", "GET", "PATCH", "POST", "PUT"] as const;
+  assert.deepEqual(
+    Object.keys(route).filter(key => (methods as readonly string[]).includes(key)).sort(),
+    [...methods].sort(),
+  );
+  const context = { params: Promise.resolve({ path: [] as string[] }) };
+  for (const method of methods) {
+    const request = new Request("http://localhost/api/v1/knowledge", {
+      method,
+      headers: { "content-type": "application/json" },
+      ...(method === "GET" ? {} : { body: "{}" }),
+    });
+    const response = await route[method](request, context);
+    assert.equal(response.status, 401, method);
+    assert.equal(response.headers.get("www-authenticate"), "Bearer", method);
+    assert.equal(response.headers.get("cache-control"), "private, no-store", method);
+    const body = await response.json() as { error: { code: string; requestId: string } };
+    assert.equal(body.error.code, "SESSION_INVALID", method);
+    assert.match(body.error.requestId, /^[a-f0-9-]{36}$/, method);
+  }
 });
 test("HTTPS login uses Secure cookies and brute-force retries are bounded", async () => {
   process.env.APP_ORIGIN = "https://study.example.com"; process.env.AUTH_USERNAME = "fixture"; process.env.AUTH_SECRET = "fixture-secret-with-at-least-32-characters"; process.env.AUTH_PASSWORD_HASH = await hashPassword("fixture-password-long");

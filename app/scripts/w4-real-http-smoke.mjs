@@ -33,6 +33,9 @@ function startServer() {
       PORT: String(port),
       DATABASE_URL: 'file:' + w2db.replaceAll('\\', '/'),
       W4_KNOWLEDGE_DB_PATH: w4db,
+      // 角色只能由环境白名单授予；app_user 仅镜像当前角色，不能作为提权来源。
+      W4_KNOWLEDGE_ADMIN_IDS: userId,
+      W4_KNOWLEDGE_READONLY_IDS: '',
       W2_AUTH_PROFILE: 'integration',
       AUTH_TRUST_PROXY_IP: 'true',
       AUTH_USERNAME: 'legacy-w4-owner',
@@ -83,12 +86,11 @@ try {
       .run(sessionId, accountId, tokenHash, new Date(Date.now() + 3600_000).toISOString())
   } finally { w2.close() }
 
-  // Isolated W4 SQLite schema and a server-side admin role for the fixture user.
+  // Isolated W4 SQLite schema and a subject mapping fixture; roles come from the server env above.
   const w3SubjectId = '11111111-2222-4333-8444-555555555555'
   const w4 = new DatabaseSync(w4db)
   try {
     w4.exec(await readFile(join(appDir, 'src/lib/w4/schema.sql'), 'utf8'))
-    w4.prepare('INSERT INTO app_user (id,role) VALUES (?,?)').run(userId, 'admin')
     w4.prepare('INSERT INTO subject_ref (subject_key,w3_subject_id,display_name,unit,created_at) VALUES (?,?,?,?,?)')
       .run('math-limits', w3SubjectId, '高等数学', '极限单元', new Date().toISOString())
   } finally { w4.close() }
