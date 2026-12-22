@@ -1,31 +1,53 @@
 {
   "purpose": "Synthetic renderer acceptance input",
   "pageFormat": "A4_PORTRAIT",
-  "layouts": ["FOLLOW_QUESTION", "AT_END"],
-  "nodes": ["limits", "continuity"],
+  "layouts": [
+    "FOLLOW_QUESTION",
+    "AT_END"
+  ],
+  "nodes": [
+    "limits",
+    "continuity"
+  ],
   "assets": [
     {
       "kind": "mistake",
       "id": "synthetic-a",
       "revision": 1,
-      "nodeIds": ["limits", "continuity"],
-      "blocks": [
-        {"kind": "latex", "value": "\\lim_{x\\to0} x"},
-        {"kind": "image", "value": "synthetic-diagram"}
+      "nodeIds": [
+        "limits",
+        "continuity"
       ],
-      "answer": [{"kind": "text", "value": "0"}]
+      "blocks": [
+        {
+          "kind": "latex",
+          "value": "\\lim_{x\\to0} x"
+        },
+        {
+          "kind": "image",
+          "value": "synthetic-diagram"
+        }
+      ],
+      "answer": [
+        {
+          "kind": "text",
+          "value": "0"
+        }
+      ]
     }
   ],
   "images": {
     "synthetic-diagram": {
       "mediaType": "image/png",
-      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII="
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAKAAAABgCAIAAAAVRe7OAAAACXBIWXMAAAPoAAAD6AG1e1JrAAABsklEQVR4nO3b0W3EIBQFURfhNl7/5TkfV/naSNlsDA8PMwXYSEfYgMRxGbqjewA2NoHhCQxPYHgCwxMYnsDwsMDneXYPYYkEhicwPIHhCQxPYHgCwxMYnsDwBIYnMDyB4QkMT2B4AsMTGJ7A8ASGJzA8geEJDE9geALDExiewPAEhidwf1U17uECd1bfjXuFwM20AtMun9VLQ1/nDMbSJoGxtElgLG0SGEubBMbSJoGxtElgLG0SGEubBMbSJoGxtElgLG0SGEubBMbSJoGxtElgLG0SGEubBMbSJoGxtGl34OLS7g5cdNp9gWsP2h2BayfavYBrP9pdgGtXWj5w7U1LBpb2XeDzab3SnvR2mcHOWizwj7TLXj6b3EGdtQI/G/jXD7LATwV+818r8POA/7SMEvhJwB+skAV+BvDHmx+BVwf+575W4HWBbzmyEHhF4Ftok8BrAd9ImwReBfh22iRwP/Ag2iRwJ/BQ2iRwD/AE2iTwbOBptEngecCTaZPAM4BbaJPAw4G7aJPA84CvjgSeAXz1JfAqJ1mDEjgJDA8LbElgeALDExiewPAEhifwxe4LQNcsF7ZPhWUAAAAASUVORK5CYII="
     }
   },
   "expectations": {
     "renderedAssetCount": 1,
     "answerQuestionNumber": 1,
-    "omitEmptySections": ["note"],
+    "omitEmptySections": [
+      "note"
+    ],
     "repeatParagraphCountForPagination": 100
   }
 }
