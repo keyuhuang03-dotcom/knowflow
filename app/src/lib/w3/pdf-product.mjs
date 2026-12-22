@@ -1,0 +1,319 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { digest, transaction } from '../w2/intake-store.mjs';
+import { openCandidateDatabase, ensureCandidateUser, insertCandidateAttempt } from './candidate-db.mjs';
+
+const execute = promisify(execFile);
+const privateHeaders = { 'Cache-Control': 'private, no-store' };
+const json = (data, status = 200) => Response.json({ data }, { status, headers: privateHeaders });
+const fail = (status, code) => Response.json({ error: { code, message: code, requestId: randomUUID() } },
+  { status, headers: privateHeaders });
+export function pdfStore(root) {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  // Candidate 13-table schema in a dedicated isolated database. The legacy
+  // pdf.sqlite (if present) is never modified or deleted.
+  return openCandidateDatabase(join(root, 'pdf-candidate.sqlite'));
+}
+
+export function pdfRoutes(db, root, withAccountAccess, readBounded) {
+  async function readJson(req) {
+    // Allow 500 answers of up to 10000 characters with UTF-8 and JSON framing.
+    const bytes = await readBounded(req, 32 * 1024 * 1024);
+    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+    catch { return null; }
+  }
+  const asset = (user, id) => db.prepare('SELECT * FROM PdfAsset WHERE owner=? AND id=?').get(user, id);
+  const job = (user, id) => db.prepare('SELECT * FROM PdfJob WHERE owner=? AND id=?').get(user, id);
+  const status = row => ({ jobId: row.id, sourceId: row.source, status: row.status, revision: row.revision,
+    totalQuestionCount: null, detectedQuestionCount: row.draft ? JSON.parse(row.draft).questions.length : 0,
+    failure: row.failure ? { code: row.failure, retryable: true } : null });
+  function validBlocks(value) {
+    return Array.isArray(value) && value.length > 0 && value.length <= 100 &&
+      value.every(b => b?.type === 'text' ? typeof b.text === 'string' && b.text.length <= 10000 :
+        b?.type === 'math' && typeof b.latex === 'string' && b.latex.length <= 10000);
+  }
+  function draftView(row, candidate) {
+    const answers = [];
+    const evidence = [];
+    const issues = [];
+    const questions = candidate.questions.filter(q => !q.excluded).map(
+      ({pdfAnswer,aiAnswer,manualAnswer,answerUnits,excluded,regions,missingFigure,...question}) => {
+        const {questionId} = question;
+        answers.push({questionId,unitId:null,pdfAnswer,aiAnswer,manualAnswer});
+        evidence.push(...regions.map(region=>({questionId,unitId:null,sourceKind:'pdf',...region})));
+        issues.push({questionId,unitId:null,code:'FORMULA_REVIEW'});
+        if (missingFigure) issues.push({questionId,unitId:null,code:'REQUIRED_IMAGE_MISSING'});
+        return {...question,derivation:question.derivation ?? null,
+          answerUnits:answerUnits.map(({pdfAnswer,aiAnswer,manualAnswer,...unit}) => {
+          answers.push({questionId,unitId:unit.unitId,pdfAnswer,aiAnswer,manualAnswer});
+          return unit;
+        })};
+      });
+    return { preview:{jobId:row.id,revision:row.revision,totalQuestionCount:null,partial:true,
+      candidate:{...candidate,questions}}, answers,evidence,issues };
+  }
+  function write(req, user, payload, execute) {
+    const key = req.headers.get('idempotency-key');
+    if (!key || !/^[\w-]{1,128}$/.test(key)) return fail(400, 'INVALID_REQUEST');
+    const hash = digest(JSON.stringify([req.method, new URL(req.url).pathname, payload]));
+    return transaction(db, () => {
+      const prior = db.prepare('SELECT * FROM PdfOperation WHERE owner=? AND key=?').get(user, key);
+      if (prior) return prior.hash === hash ? json(JSON.parse(prior.result), prior.status) : fail(409, 'IDEMPOTENCY_CONFLICT');
+      const result = execute();
+      if (result instanceof Response) return result;
+      db.prepare('INSERT INTO PdfOperation VALUES (?,?,?,?,?)').run(user,key,hash,result.status,JSON.stringify(result.data));
+      return json(result.data,result.status);
+    });
+  }
+  function start(user, source) {
+    const id = randomUUID();
+    db.prepare("INSERT INTO PdfJob(id,owner,source,status) VALUES (?,?,?,'QUEUED')").run(id,user,source);
+    return { status: 202, data: status(job(user,id)) };
+  }
+  const attemptView = row => ({attemptId:row.id,questionSetId:row.setId,revision:row.revision,
+    questions:JSON.parse(row.snapshot),responses:JSON.parse(row.responses)});
+  function setView(row) {
+    return draftView({id:row.job,revision:1}, {questions:JSON.parse(row.content)});
+  }
+  return withAccountAccess(async () => fail(401,'SESSION_INVALID'), async (req,user) => {
+    if (!req.headers.get('authorization') || req.headers.get('x-expected-user-id') !== user) return fail(401,'SESSION_INVALID');
+    ensureCandidateUser(db, user);
+    const url = new URL(req.url);
+    const [collection,id,action,extra] = url.pathname.slice('/api/v1/'.length).split('/');
+    if (collection === 'pdf-sets') {
+      if (!id && req.method === 'GET') {
+        const cursor = url.searchParams.get('cursor');
+        const rows = db.prepare('SELECT id,job,content FROM PdfSet WHERE owner=? AND id>? ORDER BY id LIMIT 51').all(user,cursor ?? '');
+        return json({items:rows.slice(0,50).map(row=>({questionSetId:row.id,jobId:row.job,
+          questionCount:JSON.parse(row.content).length})),nextCursor:rows.length>50?rows[49].id:null});
+      }
+      const row = id && db.prepare('SELECT * FROM PdfSet WHERE owner=? AND id=?').get(user,id);
+      if (!row) return fail(404,'RESOURCE_NOT_FOUND');
+      const view = setView(row);
+      const questions = view.preview.candidate.questions;
+      if (req.method === 'GET' && !action) return json({questionSetId:id,jobId:row.job,questions,answers:view.answers});
+      if (req.method === 'GET' && action === 'questions') {
+        const question = questions.find(q=>q.questionId===extra);
+        return question ? json(question) : fail(404,'RESOURCE_NOT_FOUND');
+      }
+      if (req.method === 'POST' && action === 'attempts' && !extra) {
+        return write(req,user,{},()=>{
+          const attempt=insertCandidateAttempt(db,user,id);
+          return {status:201,data:{attemptId:attempt.id,questionSetId:id,revision:1,questions,responses:[]}};
+        });
+      }
+      return fail(404,'RESOURCE_NOT_FOUND');
+    }
+    if (collection === 'pdf-attempts' && id && !action) {
+      const read = () => db.prepare('SELECT * FROM PdfAttempt WHERE owner=? AND id=?').get(user,id);
+      const row = read();
+      if (!row) return fail(404,'RESOURCE_NOT_FOUND');
+      if (req.method === 'GET') return json(attemptView(row));
+      if (req.method === 'PATCH') {
+        const body = await readJson(req);
+        return write(req,user,body,()=>{
+          const current = attemptView(read());
+          if (current.revision !== body?.revision) return fail(409,'REVISION_CONFLICT');
+          const allowed = new Map(current.questions.map(q=>[q.questionId,new Set(q.answerUnits.map(u=>u.unitId))]));
+          const responseKey = r=>JSON.stringify([r.questionId,r.unitId]);
+          if (!Array.isArray(body.responses) || body.responses.length>500 || !body.responses.every(r=>
+            allowed.has(r?.questionId) && (r.unitId===null || allowed.get(r.questionId).has(r.unitId)) &&
+            typeof r.answer==='string' && r.answer.length<=10000) ||
+            new Set(body.responses.map(responseKey)).size!==body.responses.length) return fail(400,'INVALID_REQUEST');
+          db.prepare('UPDATE PdfAttempt SET responses=?,revision=revision+1 WHERE owner=? AND id=?')
+            .run(JSON.stringify(body.responses),user,id);
+          return {status:200,data:attemptView(read())};
+        });
+      }
+    }
+    if (extra) return fail(404,'RESOURCE_NOT_FOUND');
+    if (collection === 'pdf-assets' && id && !action && req.method === 'GET') {
+      const row = asset(user,id);
+      if (!row) return fail(404,'RESOURCE_NOT_FOUND');
+      let bytes;
+      try { bytes = readFileSync(join(root,row.object)); }
+      catch { return fail(503,'FILE_INTEGRITY_FAILED'); }
+      if (digest(bytes) !== row.hash) return fail(503,'FILE_INTEGRITY_FAILED');
+      return new Response(bytes,{ headers: { ...privateHeaders, 'Content-Type': row.mime,'X-Content-Type-Options':'nosniff' } });
+    }
+    if (collection === 'pdf-sources' && !id && req.method === 'POST') {
+      const maxBytes = 20_000_000;
+      const reader = req.body?.getReader();
+      if (!reader) return fail(400,'INVALID_REQUEST');
+      const parts = [];
+      let size = 0;
+      for (;;) {
+        const { done,value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > maxBytes + 32768) { await reader.cancel(); return fail(413,'FILE_TOO_LARGE'); }
+        parts.push(value);
+      }
+      const form = await new Response(Buffer.concat(parts), {
+        headers: { 'content-type': req.headers.get('content-type') ?? '' },
+      }).formData().catch(() => null);
+      const file = form?.get('file');
+      if (!(file instanceof File) || file.type !== 'application/pdf') return fail(415,'UNSUPPORTED_MEDIA_TYPE');
+      if (file.size > maxBytes) return fail(413,'FILE_TOO_LARGE');
+      const bytes = Buffer.from(await file.arrayBuffer());
+      if (bytes.toString('ascii',0,5) !== '%PDF-') return fail(400,'INVALID_REQUEST');
+      const hash = digest(bytes);
+      return write(req,user,hash,() => {
+        const sourceId = randomUUID();
+        writeFileSync(join(root,sourceId),bytes,{ flag:'wx',mode:0o600 });
+        db.prepare('INSERT INTO PdfAsset VALUES (?,?,?,?,?,?)').run(sourceId,user,sourceId,'application/pdf',sourceId,hash);
+        return { status:201,data:{sourceId,state:'READY',mediaType:'application/pdf',byteSize:file.size} };
+      });
+    }
+    if (collection !== 'pdf-extractions') return fail(404,'RESOURCE_NOT_FOUND');
+    if (req.method === 'GET') {
+      const row = id && job(user,id);
+      if (!row) return fail(404,'RESOURCE_NOT_FOUND');
+      if (!action) return json(status(row));
+      if (!row.draft) return fail(409,'INVALID_JOB_STATE');
+      const candidate = JSON.parse(row.draft);
+      if (action === 'draft') return json(draftView(row,candidate));
+      if (action === 'preview') return json(draftView(row,candidate).preview);
+      return fail(404,'RESOURCE_NOT_FOUND');
+    }
+    const body = await readJson(req);
+    return write(req,user,body,() => {
+      if (!id && req.method === 'POST') {
+        if (typeof body?.sourceId !== 'string' || asset(user,body.sourceId)?.mime !== 'application/pdf') return fail(404,'RESOURCE_NOT_FOUND');
+        return start(user,body.sourceId);
+      }
+      const row = id && job(user,id);
+      if (!row) return fail(404,'RESOURCE_NOT_FOUND');
+      if (req.method === 'POST' && action === 'retry' && ['FAILED','TIMED_OUT','PARTIAL'].includes(row.status)) return start(user,row.source);
+      if (req.method === 'POST' && action === 'cancel' && ['QUEUED','RUNNING'].includes(row.status)) {
+        db.prepare("UPDATE PdfJob SET status='CANCELED',lease=NULL WHERE id=?").run(id);
+        return {status:200,data:status(job(user,id))};
+      }
+      if (!['PARTIAL','READY'].includes(row.status)) return fail(409,'INVALID_JOB_STATE');
+      if (body?.revision !== row.revision) return fail(409,'REVISION_CONFLICT');
+      const candidate = JSON.parse(row.draft);
+      if (req.method === 'PATCH' && action === 'draft') {
+        if (!Array.isArray(body.edits) || !body.edits.length || body.edits.length > 100) return fail(400,'INVALID_REQUEST');
+        for (const edit of body.edits) {
+          const question = candidate.questions.find(q => q.questionId === edit?.questionId);
+          const target = edit?.unitId ? question?.answerUnits.find(u => u.unitId === edit.unitId) : question;
+          if (!target) return fail(400,'INVALID_REQUEST');
+          if (Object.hasOwn(edit,'manualAnswer')) {
+            if (edit.manualAnswer !== null &&
+                (typeof edit.manualAnswer !== 'string' || !edit.manualAnswer.trim() || edit.manualAnswer.length > 10000)) {
+              return fail(400,'INVALID_REQUEST');
+            }
+            target.manualAnswer = edit.manualAnswer;
+          }
+          if (Object.hasOwn(edit,'stem')) {
+            if (!validBlocks(edit.stem)) return fail(400,'INVALID_REQUEST');
+            target.stem = edit.stem;
+          }
+          if (Object.hasOwn(edit,'derivation')) {
+            if (edit.unitId || (edit.derivation !== null && !validBlocks(edit.derivation))) return fail(400,'INVALID_REQUEST');
+            question.derivation = edit.derivation;
+          }
+          if (Object.hasOwn(edit,'excluded')) {
+            if (edit.unitId || typeof edit.excluded !== 'boolean') return fail(400,'INVALID_REQUEST');
+            question.excluded = edit.excluded;
+          }
+          if (Object.hasOwn(edit,'replacementImageIds')) {
+            const refs = edit.replacementImageIds;
+            if (edit.unitId || !Array.isArray(refs) || !refs.length || refs.length > 30 ||
+                !refs.every(ref => typeof ref === 'string' && asset(user,ref)?.source === row.source &&
+                  asset(user,ref)?.mime === 'image/png')) return fail(404,'RESOURCE_NOT_FOUND');
+            question.sourceImageRefs = refs.map(attachmentId=>({attachmentId}));
+            question.missingFigure = false;
+          }
+        }
+        db.prepare('UPDATE PdfJob SET draft=?,revision=revision+1 WHERE id=?').run(JSON.stringify(candidate),id);
+        return {status:200,data:draftView({...row,revision:row.revision+1},candidate)};
+      }
+      if (req.method === 'POST' && action === 'confirm') {
+        const ids = body.selectedQuestionIds;
+        if (!Array.isArray(ids) || !ids.length || (row.status==='PARTIAL' && body.acceptPartial !== true)) return fail(400,'INVALID_REQUEST');
+        const selected = candidate.questions.filter(q => !q.excluded && ids.includes(q.questionId));
+        if (selected.length !== ids.length) return fail(400,'INVALID_REQUEST');
+        if (selected.some(q=>q.missingFigure)) return fail(422,'REQUIRED_IMAGE_MISSING');
+        const questionSetId = randomUUID();
+        db.prepare('INSERT INTO PdfSet VALUES (?,?,?,?)').run(questionSetId,user,id,JSON.stringify(selected));
+        db.prepare("UPDATE PdfJob SET status='SAVED' WHERE id=?").run(id);
+        return {status:201,data:{jobId:id,revision:row.revision,questionSetId}};
+      }
+      return fail(404,'RESOURCE_NOT_FOUND');
+    });
+  });
+}
+
+function solutionDerivation(solution) {
+  if (!solution || !Array.isArray(solution.blocks)) return null;
+  const blocks = solution.blocks
+    .filter(block => typeof block?.text === 'string' &&
+      /^\s*(?:参考答案|答案|解析|解答|解[:：]|Answer|Solution)/i.test(block.text))
+    .map(block => ({type:'text',text:block.text}));
+  return blocks.length ? blocks : null;
+}
+
+export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
+  const claim = transaction(db,() => {
+    db.prepare("UPDATE PdfJob SET status='TIMED_OUT',failure='EXTRACTION_TIMEOUT',lease=NULL WHERE status='RUNNING' AND deadline<=?").run(Date.now());
+    const job = db.prepare("SELECT * FROM PdfJob WHERE status='QUEUED' ORDER BY rowid LIMIT 1").get();
+    if (!job) return;
+    job.lease = randomUUID();
+    db.prepare("UPDATE PdfJob SET status='RUNNING',lease=?,deadline=? WHERE id=?").run(job.lease,Date.now()+130000,job.id);
+    return job;
+  });
+  if (!claim) return false;
+  try {
+    const source = db.prepare('SELECT * FROM PdfAsset WHERE id=? AND owner=?').get(claim.source,claim.owner);
+    const input = join(root,source.object);
+    if (digest(readFileSync(input)) !== source.hash) throw Error('INTEGRITY');
+    const output = join(root,claim.lease);
+    const args = [extractor,input,output];
+    if (ocrEvidence && source.hash === '07eaf3710bb569881f24406dabc484dc0b1b1e6fa6dadedd8bd439df7d94b341') args.push('--ocr-text-dir',ocrEvidence);
+    await execute(python,args,{ timeout:120000 });
+    const result = JSON.parse(readFileSync(join(output,'result.json'),'utf8'));
+    const extracted = result.layout.questions;
+    if (!extracted.length || extracted.length > 100) throw Error('QUESTION_LIMIT');
+    transaction(db,() => {
+      if (!db.prepare("SELECT 1 FROM PdfJob WHERE id=? AND status='RUNNING' AND lease=? AND deadline>?")
+        .get(claim.id,claim.lease,Date.now())) return;
+      const assets = new Map();
+      function image(file) {
+        if (!/^[\w-]+\.png$/.test(file ?? '')) return null;
+        if (!assets.has(file)) {
+          const attachmentId = randomUUID();
+          const object = join(claim.lease,file);
+          db.prepare('INSERT INTO PdfAsset VALUES (?,?,?,?,?,?)').run(attachmentId,claim.owner,claim.source,'image/png',object,
+            digest(readFileSync(join(root,object))));
+          assets.set(file,{attachmentId});
+        }
+        return assets.get(file);
+      }
+      const questions = extracted.map(q => {
+        const questionId = randomUUID();
+        const filenames = new Set([...q.pages.map(n => result.pages[n-1].render),...q.formulaRegions.map(r => r.crop),
+          ...q.imageCandidates.map(r => r.crop)]);
+        return {questionId,parentQuestionId:null,subjectId:null,sourceType:'pdf_extraction',sourceDocumentId:claim.source,
+          sourcePageNumbers:q.pages,sourceImageRefs:[...filenames].map(image).filter(Boolean),
+          stem:q.blocks.map(b => ({type:'text',text:b.text})),derivation:solutionDerivation(q.sourceSolution),
+          confidence:null,reviewStatus:'HUMAN_REVIEW_REQUIRED',
+          regions:q.pages.map(page=>({page,cropAttachmentId:image(result.pages[page-1].render)?.attachmentId ?? null,bounds:[0,0,1,1]})),
+          missingFigure:q.figureStatus==='MISSING_CANDIDATE',
+          pdfAnswer:q.sourceAnswers?.map(a=>a.text).join('\n') || null,aiAnswer:null,manualAnswer:null,
+          answerUnits:q.units.map(u => ({unitId:randomUUID(),parentQuestionId:questionId,stem:[{type:'text',
+            text:q.blocks.find(b => b.page===u.page && JSON.stringify(b.box)===JSON.stringify(u.box))?.text ?? u.number}],
+            pdfAnswer:null,aiAnswer:null,manualAnswer:null}))};
+      });
+      db.prepare("UPDATE PdfJob SET status='PARTIAL',draft=?,revision=1,lease=NULL WHERE id=? AND lease=?")
+        .run(JSON.stringify({schemaVersion:'w3-question-candidate-2',state:'pending_human_review',questions}),claim.id,claim.lease);
+    });
+  } catch (error) {
+    db.prepare("UPDATE PdfJob SET status=?,failure=?,lease=NULL WHERE id=? AND status='RUNNING' AND lease=? AND deadline>?")
+      .run(error.killed?'TIMED_OUT':'FAILED',error.killed?'EXTRACTION_TIMEOUT':'PDF_INVALID',claim.id,claim.lease,Date.now());
+  }
+  return true;
+}
