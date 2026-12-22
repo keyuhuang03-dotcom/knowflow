@@ -324,6 +324,10 @@ test("W4 knowledge HTTP uses shared auth, isolated SQLite, and preserves W4 cont
     const draftData = ((await draftResponse.json()) as Json).data;
     const draftId = draftData.version.id as string;
     assert.equal(draftData.version.status, "DRAFT");
+    // D06: an ordinary user stays on the current published version and cannot read a draft by number.
+    const ordinaryDefault = await call(make("GET", "/api/v1/knowledge", bearer(user1.token)));
+    assert.equal(((await ordinaryDefault.json()) as Json).data.versionId, v1Id);
+    await expectError(await call(make("GET", "/api/v1/knowledge?version=2", bearer(user1.token))), 404, "RESOURCE_NOT_FOUND");
 
     const immutability = await knowledgeRoute.POST(
       make(
