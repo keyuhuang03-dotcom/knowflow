@@ -1,38 +1,38 @@
 TAP version 13
-# (node:40152) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (node:22104) ExperimentalWarning: SQLite is an experimental feature and might change at any time
 # (Use `node --trace-warnings ...` to show where the warning was created)
 # Injected renderer failure
-# FOLLOW_QUESTION 45922 17a8e9fbffb3fbbce17b0438e1f434b3ac8cda75d8ca63bd2bc64d8f973985b8
-# AT_END 49174 571273a3bae3ebb978f0ff3b28840973bdbbdc53f952bf596f5b4446be854e0d
+# FOLLOW_QUESTION 46400 7ae3ea91619ecd17c6f7f796a10afdb6d92a72d5e52b7eaabaa6769bdf6246e5
+# AT_END 49649 093c2b3b2f76e594fdd4dcc5a16320da1483cd75447b33b5b1bda34529b8dcac
 # Subtest: SQLite authoritative practice and real A4 HTTP
 ok 1 - SQLite authoritative practice and real A4 HTTP
   ---
-  duration_ms: 15504.8325
+  duration_ms: 10467.4878
   type: 'test'
   ...
 # Subtest: W5 candidate HTTP contract
     # Subtest: screening, immutable replay and account isolation
     ok 1 - screening, immutable replay and account isolation
       ---
-      duration_ms: 392.9257
+      duration_ms: 151.6113
       type: 'test'
       ...
     # Subtest: independent attempts, revision conflicts and historical judgment
     ok 2 - independent attempts, revision conflicts and historical judgment
       ---
-      duration_ms: 159.3394
+      duration_ms: 67.0463
       type: 'test'
       ...
     # Subtest: both A4 layouts and private job status
     ok 3 - both A4 layouts and private job status
       ---
-      duration_ms: 81.1906
+      duration_ms: 42.3258
       type: 'test'
       ...
     1..3
 ok 2 - W5 candidate HTTP contract
   ---
-  duration_ms: 861.2267
+  duration_ms: 331.8282
   type: 'test'
   ...
 1..2
@@ -43,4 +43,4 @@ ok 2 - W5 candidate HTTP contract
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 16570.9668
+# duration_ms 10913.9905

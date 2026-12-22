@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, develop/competition]
   push:
-    branches: [main, develop/competition]
+    branches: [main, develop/competition, codex/w5-shared-backend]
 
 permissions:
   contents: read
