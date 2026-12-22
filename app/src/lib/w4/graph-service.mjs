@@ -279,12 +279,15 @@ function nodeStats(db, userId, subjectId, nodeId) {
   return { mistakeCount, linkedNoteCount, hasUnderstanding: Boolean(understanding) };
 }
 
-function buildNodeDto(db, userId, system, versionRow, node, position, canonicalCounts = null) {
+function buildNodeDto(db, userId, system, versionRow, node, position, canonicalStats = null) {
   const stats = nodeStats(db, userId, system.subject_id, node.id);
-  // 联合候选：错题计数仅取 W3 权威记录，与 W4 隔离夹具的个人理解/笔记统计分开。
-  const mistakeCount = canonicalCounts === null ? stats.mistakeCount : (canonicalCounts.get(node.id) ?? 0);
-  const noteCount = stats.linkedNoteCount + (stats.hasUnderstanding ? 1 : 0);
-  const lit = mistakeCount > 0 || noteCount > 0 || stats.hasUnderstanding;
+  // 联合候选：全部正式个人资产统计只取 W3 权威记录。节点口径与首页口径
+  // 不同：here only assets linked to this stable node in the visible snapshot count.
+  const mistakeCount = canonicalStats === null ? stats.mistakeCount : (canonicalStats.mistake.get(node.id) ?? 0);
+  const linkedNoteCount = canonicalStats === null ? stats.linkedNoteCount : (canonicalStats.note.get(node.id) ?? 0);
+  const hasUnderstanding = canonicalStats === null ? stats.hasUnderstanding : canonicalStats.understanding.has(node.id);
+  const noteCount = linkedNoteCount + (hasUnderstanding ? 1 : 0);
+  const lit = mistakeCount > 0 || noteCount > 0;
   return {
     id: node.id,
     position,
@@ -293,7 +296,7 @@ function buildNodeDto(db, userId, system, versionRow, node, position, canonicalC
     formula: node.formula,
     mistakeCount,
     noteCount,
-    hasUnderstanding: stats.hasUnderstanding,
+    hasUnderstanding,
     lit,
     systemId: system.id,
     versionId: versionRow.id,
@@ -320,21 +323,26 @@ function readCanonicalMistakes(db, identity, system, reader) {
   // A home mistake is one stable asset ID, no matter how many nodes it links to.
   // Canonical adapters normally return unique rows, but the contract is enforced
   // here as well so an adapter retry/join cannot double-count on either page.
-  const byId = new Map();
+  const byKind = { mistake: new Map(), note: new Map(), understanding: new Map() };
   for (const row of rows) {
-    if (!row || !isId(row.id) || !Array.isArray(row.nodeIds)) {
+    const kind = row?.kind ?? 'mistake';
+    if (!row || !['mistake', 'note', 'understanding'].includes(kind) || !isId(row.id) || !Array.isArray(row.nodeIds)) {
       fail(503, 'ASSET_SOURCE_UNAVAILABLE', 'canonical W3 asset rows are invalid');
     }
-    const existing = byId.get(row.id) ?? new Set();
-    for (const nodeId of row.nodeIds) {
-      if (typeof nodeId === 'string') existing.add(nodeId);
-    }
-    byId.set(row.id, existing);
+    if (kind === 'understanding' && (typeof row.text !== 'string' || !row.text.trim())) continue;
+    const group = byKind[kind];
+    const existing = group.get(row.id) ?? { id: row.id, kind, nodeIds: new Set(), text: row.text, title: row.title };
+    for (const nodeId of row.nodeIds) if (typeof nodeId === 'string') existing.nodeIds.add(nodeId);
+    group.set(row.id, existing);
   }
-  const normalizedRows = [...byId].map(([id, nodeIds]) => ({ id, nodeIds: [...nodeIds] }));
-  const counts = new Map();
+  const normalizedRows = Object.values(byKind).flatMap((group) => [...group.values()]
+    .map((row) => ({ ...row, nodeIds: [...row.nodeIds] })));
+  const counts = { mistake: new Map(), note: new Map(), understanding: new Set() };
   for (const row of normalizedRows) {
-    for (const nodeId of row.nodeIds) counts.set(nodeId, (counts.get(nodeId) ?? 0) + 1);
+    for (const nodeId of row.nodeIds) {
+      if (row.kind === 'understanding') counts.understanding.add(nodeId);
+      else counts[row.kind].set(nodeId, (counts[row.kind].get(nodeId) ?? 0) + 1);
+    }
   }
   return { rows: normalizedRows, counts };
 }
@@ -348,17 +356,20 @@ function buildGraphDto(db, identity, system, versionRow, canonicalMistakeReader 
   const nodes = ordered.map((node, index) => buildNodeDto(
     db, identity.userId, system, versionRow, node, index + 1, canonical ? canonical.counts : null,
   ));
-  const independentNotes = Number(db.prepare(`SELECT COUNT(*) AS count FROM asset
-    WHERE user_id = ? AND kind = 'note' AND subject_id = ? AND saved = 1 AND archived = 0`)
-    .get(identity.userId, system.subject_id).count);
-  const mistakes = canonical ? canonical.rows.length : Number(db.prepare(`SELECT COUNT(*) AS count FROM asset
+  const independentNotes = canonical ? canonical.rows.filter((row) => row.kind === 'note').length
+    : Number(db.prepare(`SELECT COUNT(*) AS count FROM asset
+      WHERE user_id = ? AND kind = 'note' AND subject_id = ? AND saved = 1 AND archived = 0`)
+      .get(identity.userId, system.subject_id).count);
+  const mistakes = canonical ? canonical.rows.filter((row) => row.kind === 'mistake').length
+    : Number(db.prepare(`SELECT COUNT(*) AS count FROM asset
     WHERE user_id = ? AND kind = 'mistake' AND subject_id = ? AND saved = 1 AND archived = 0`)
     .get(identity.userId, system.subject_id).count);
   // D8/D29 统一：首页笔记 = 当前学科（按 subject，不按 system/版本）已保存独立笔记
   // + 已保存且非空的个人理解文档（按用户+节点文档去重）。个人理解节点须至少进入过一个
   // 版本快照（与 linkAsset 的节点范围一致）；因此仅关联历史版本的资产/理解仍计入首页，
   // 但不会出现在当前版本节点列表/节点统计中（totals 可大于可见节点统计之和，D-010）。
-  const understandingDocs = Number(db.prepare(`SELECT COUNT(*) AS count
+  const understandingDocs = canonical ? canonical.rows.filter((row) => row.kind === 'understanding').length
+    : Number(db.prepare(`SELECT COUNT(*) AS count
     FROM personal_understanding pu
     JOIN standard_node n ON n.id = pu.node_id
     JOIN knowledge_system s ON s.id = n.system_id
@@ -1205,13 +1216,19 @@ export function createKnowledgeService(
       const alias = db.prepare('SELECT subject_key FROM subject_ref WHERE w3_subject_id = ?').get(subjectId);
       const localSubjectId = alias ? alias.subject_key : subjectId;
       const canonical = readCanonicalMistakes(db, identity, { subject_id: localSubjectId }, canonicalMistakeReader);
+      const currentNodeIds = currentNodeIdsForSubject(localSubjectId);
       return {
         subjectId: localSubjectId,
         assets: canonical.rows.map((row) => ({
           id: row.id,
-          kind: 'mistake',
+          kind: row.kind,
           status: 'saved',
           nodeIds: row.nodeIds,
+          ...(row.kind === 'mistake' ? {} : { text: row.text }),
+          ...(row.kind === 'note' && typeof row.title === 'string' ? { title: row.title } : {}),
+          graphState: row.nodeIds.length === 0 ? 'unlinked'
+            : row.nodeIds.some((nodeId) => currentNodeIds.has(nodeId)) ? 'linked' : 'off_graph',
+          offCurrentGraph: row.nodeIds.length > 0 && !row.nodeIds.some((nodeId) => currentNodeIds.has(nodeId)),
         })),
       };
     }
@@ -1417,6 +1434,13 @@ export function createKnowledgeService(
     }
   }
 
+  function currentNodeIdsForSubject(subjectId) {
+    return new Set(db.prepare(`SELECT kvn.node_id AS id
+      FROM knowledge_version_node kvn
+      JOIN knowledge_system s ON s.current_version_id = kvn.version_id
+      WHERE s.subject_id = ?`).all(subjectId).map((row) => row.id));
+  }
+
   return {
     handleRequest,
     // 以下方法供隔离测试/诊断使用，不构成正式 HTTP 契约之外的承诺
@@ -1436,6 +1460,15 @@ export function createKnowledgeService(
       return buildGraphDto(db, identity, context.system, context.versionRow, canonicalMistakeReader);
     },
     readPersonalAssets,
+    readAssetGraphState(subjectId, nodeIds) {
+      const alias = db.prepare('SELECT subject_key FROM subject_ref WHERE w3_subject_id = ?').get(subjectId);
+      const currentNodeIds = currentNodeIdsForSubject(alias ? alias.subject_key : subjectId);
+      return {
+        graphState: nodeIds.length === 0 ? 'unlinked'
+          : nodeIds.some((nodeId) => currentNodeIds.has(nodeId)) ? 'linked' : 'off_graph',
+        offCurrentGraph: nodeIds.length > 0 && !nodeIds.some((nodeId) => currentNodeIds.has(nodeId)),
+      };
+    },
     listSubjects,
   };
 }

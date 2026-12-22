@@ -177,9 +177,9 @@ function resolveRole(db: KnowledgeDatabase, userId: string) {
   return role;
 }
 
-// 联合候选的唯一错题权威源：W3 Prisma 的 AccountMistake/AccountMistakeNode。
-// 只在显式启用时读取；独立 W4 夹具模式不打开 W3 数据库，也不写回任何 W3 表。
-function readCanonicalMistakesFromW3(userId: string, subjectId: string) {
+// 联合候选的唯一个人资产权威源：W3 Prisma 的学习资产表。W4 只读投影，
+// 不写回，也不把本地隔离夹具与权威资产拼接。仅在显式启用时打开。
+function readCanonicalAssetsFromW3(userId: string, subjectId: string) {
   const raw = process.env.DATABASE_URL?.trim();
   if (!raw || !/^file:/i.test(raw)) throw new Error("canonical W3 database is not configured");
   const file = sqliteUrlPath(raw);
@@ -199,20 +199,35 @@ function readCanonicalMistakesFromW3(userId: string, subjectId: string) {
     if (!db.prepare("SELECT 1 AS present FROM Subject WHERE id = ?").get(subjectId)) {
       throw new Error("canonical W3 subject does not exist");
     }
-    const rows = db.prepare(`SELECT m.id
-      FROM AccountMistake m
-      WHERE m.userId = ? AND m.deletedAt IS NULL AND EXISTS (
-        SELECT 1 FROM AccountMistakeNode l JOIN KnowledgeNode n ON n.id = l.nodeId
-        WHERE l.mistakeId = m.id AND n.subjectId = ?
-      )
-      ORDER BY m.createdAt, m.id`).all(userId, subjectId);
-    return rows.map((row) => ({
-      id: String(row.id),
-      nodeIds: db.prepare(`SELECT l.nodeId
-        FROM AccountMistakeNode l JOIN KnowledgeNode n ON n.id = l.nodeId
-        WHERE l.mistakeId = ? AND n.subjectId = ?
-        ORDER BY l.nodeId`).all(row.id, subjectId).map((link) => String(link.nodeId)),
-    }));
+    const assets: Array<{
+      id: string; kind: "mistake" | "note" | "understanding"; nodeIds: string[];
+      text?: string; title?: string | null;
+    }> = [];
+    const mistakes = db.prepare(`SELECT id FROM AccountMistake
+      WHERE userId = ? AND subjectId = ? AND deletedAt IS NULL ORDER BY createdAt, id`).all(userId, subjectId);
+    for (const row of mistakes) {
+      const nodeIds = db.prepare(`SELECT nodeId FROM AccountMistakeNode
+        WHERE mistakeId = ? ORDER BY nodeId`).all(row.id).map((link) => String(link.nodeId));
+      assets.push({ id: String(row.id), kind: "mistake", nodeIds });
+    }
+    const notes = db.prepare(`SELECT id, title, body FROM AccountNote
+      WHERE userId = ? AND subjectId = ? AND deletedAt IS NULL ORDER BY createdAt, id`).all(userId, subjectId);
+    for (const row of notes) {
+      if (typeof row.body !== "string" || !row.body.trim()) continue;
+      const nodeIds = db.prepare(`SELECT nodeId FROM AccountNoteNode
+        WHERE noteId = ? ORDER BY nodeId`).all(row.id).map((link) => String(link.nodeId));
+      assets.push({
+        id: String(row.id), kind: "note", nodeIds, text: row.body,
+        title: typeof row.title === "string" ? row.title : null,
+      });
+    }
+    const understandings = db.prepare(`SELECT id, nodeId, body FROM AccountUnderstanding
+      WHERE userId = ? AND subjectId = ? AND deletedAt IS NULL ORDER BY createdAt, id`).all(userId, subjectId);
+    for (const row of understandings) {
+      if (typeof row.body !== "string" || !row.body.trim()) continue;
+      assets.push({ id: String(row.id), kind: "understanding", nodeIds: [String(row.nodeId)], text: row.body });
+    }
+    return assets;
   } finally {
     db.close();
   }
@@ -234,7 +249,7 @@ function openRuntime(dbPath: string): KnowledgeRuntime {
     authenticate: async (request: Request) => authenticatedRequests.get(request) ?? null,
     roleResolver: (userId: string) => resolveRole(db, userId),
     canonicalMistakeReader: process.env.W4_KNOWLEDGE_ASSET_SOURCE === "w3"
-      ? readCanonicalMistakesFromW3
+      ? readCanonicalAssetsFromW3
       : undefined,
     errorEnvelope: "w3",
   });

@@ -169,8 +169,8 @@ export async function createOwned(req: Request, userId: string) {
       }
       const id = randomUUID();
       const [row] = await tx.$queryRaw<Saved[]>`
-        INSERT INTO AccountMistake (id,userId,title,content,userNote,userWork,source,reviewStatus,createdAt,updatedAt)
-        VALUES (${id},${userId},${title},${content},${patch.userNote ?? null},
+        INSERT INTO AccountMistake (id,userId,subjectId,title,content,userNote,userWork,source,reviewStatus,createdAt,updatedAt)
+        VALUES (${id},${userId},${knowledge.subjectId},${title},${content},${patch.userNote ?? null},
           ${patch.userWork ?? null},${patch.source ?? null},${patch.reviewStatus ?? "pending"},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
         RETURNING ${fields}`;
       // 以下写入与正文插入同属一个交互事务；任一失败均由数据库回滚正文及全部关系。

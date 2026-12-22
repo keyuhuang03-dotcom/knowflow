@@ -20,6 +20,8 @@ model User {
   operations    ClientOperation[]
   attachments   Attachment[]
   intakeBatches IntakeBatch[]
+  ownedNotes         AccountNote[]
+  ownedUnderstandings AccountUnderstanding[]
 }
 
 model Subject {
@@ -36,6 +38,9 @@ model Subject {
   studySessions  StudySession[]
   resources      Resource[]
   tasks          Task[]
+  accountMistakes AccountMistake[]
+  accountNotes    AccountNote[]
+  accountUnderstandings AccountUnderstanding[]
   createdAt      DateTime @default(now())
 }
 
@@ -78,6 +83,8 @@ model KnowledgeNode {
   relatedNodesAsTarget KnowledgeNodeRelation[] @relation("RelatedTarget")
   notes        Note[]  // many-to-many
   accountMistakeLinks AccountMistakeNode[]
+  accountNoteLinks     AccountNoteNode[]
+  accountUnderstandings AccountUnderstanding[]
   createdAt    DateTime @default(now())
 }
 
@@ -389,6 +396,9 @@ model AuthAttemptWindow {
 model AccountMistake {
   id           String   @id @default(uuid())
   userId       String
+  // Owning W3 Subject is independent of links: removing the last node must not
+  // move an asset into another subject or make it disappear from its home.
+  subjectId    String?
   title        String
   content      String
   userNote     String?
@@ -401,11 +411,13 @@ model AccountMistake {
   deletedAt    DateTime?
   revision     Int      @default(1)
   user         User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  subject      Subject? @relation(fields: [subjectId], references: [id], onDelete: Restrict)
   nodeLinks    AccountMistakeNode[]
   confirmations AccountMistakeConfirmation[]
   histories    AccountMistakeHistory[]
 
   @@index([userId, createdAt])
+  @@index([userId, subjectId])
 }
 
 // Immutable evidence snapshots for the unified account mistake. Grading/display
@@ -423,6 +435,84 @@ model AccountMistakeHistory {
 
   @@unique([mistakeId, revision])
   @@index([userId, mistakeId])
+}
+
+// V1.1 unified personal learning assets. W3 owns these rows; W4 kn2owledge
+// graph/home reads are projections and never a second asset store.
+model AccountNote {
+  id        String   @id @default(uuid())
+  userId    String
+  subjectId String
+  title     String?
+  body      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+  revision  Int      @default(1)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  subject   Subject  @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  nodeLinks AccountNoteNode[]
+  histories AccountNoteHistory[]
+
+  @@index([userId, subjectId, updatedAt])
+}
+
+model AccountNoteNode {
+  noteId    String
+  nodeId    String
+  createdAt DateTime @default(now())
+  note      AccountNote  @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  node      KnowledgeNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+
+  @@id([noteId, nodeId])
+  @@index([nodeId])
+}
+
+model AccountNoteHistory {
+  id        String   @id @default(uuid())
+  noteId    String
+  userId    String
+  revision  Int
+  event     String
+  snapshot  String
+  createdAt DateTime @default(now())
+  note      AccountNote @relation(fields: [noteId], references: [id], onDelete: Restrict)
+
+  @@unique([noteId, revision])
+  @@index([userId, noteId])
+}
+
+model AccountUnderstanding {
+  id        String   @id @default(uuid())
+  userId    String
+  subjectId String
+  nodeId    String
+  body      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+  revision  Int      @default(1)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  subject   Subject  @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  node      KnowledgeNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+  histories AccountUnderstandingHistory[]
+
+  @@unique([userId, nodeId])
+  @@index([userId, subjectId, updatedAt])
+}
+
+model AccountUnderstandingHistory {
+  id        String   @id @default(uuid())
+  understandingId String
+  userId    String
+  revision  Int
+  event     String
+  snapshot  String
+  createdAt DateTime @default(now())
+  understanding AccountUnderstanding @relation(fields: [understandingId], references: [id], onDelete: Restrict)
+
+  @@unique([understandingId, revision])
+  @@index([userId, understandingId])
 }
 
 // W4 第二轮隔离候选：W3 AccountMistake 是唯一正式错题记录，本表只保存它与规范知识节点的

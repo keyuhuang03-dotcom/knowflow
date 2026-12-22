@@ -20,6 +20,9 @@ export interface KnowledgeServiceOptions {
   canonicalMistakeReader?: (userId: string, w3SubjectId: string) => Array<{
     id: string;
     nodeIds: string[];
+    kind?: "mistake" | "note" | "understanding";
+    text?: string;
+    title?: string | null;
   }>;
   errorEnvelope?: "w4" | "w3";
 }
@@ -35,6 +38,10 @@ export interface KnowledgeService {
   restoreVersionAsDraft(identity: KnowledgeIdentity, input: Record<string, unknown>): unknown;
   readGraph(identity: KnowledgeIdentity, input?: Record<string, unknown>): unknown;
   readPersonalAssets(identity: KnowledgeIdentity, input?: { subjectId?: string }): unknown;
+  readAssetGraphState(subjectId: string, nodeIds: string[]): {
+    graphState: "linked" | "off_graph" | "unlinked";
+    offCurrentGraph: boolean;
+  };
   listSubjects(identity: KnowledgeIdentity): unknown;
 }
 

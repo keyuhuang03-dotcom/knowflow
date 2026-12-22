@@ -209,8 +209,10 @@ test("W3 confirmed mistakes are the single W4 mistake source, with owner isolati
     assert.equal(projected.status, 200);
     const projectedBody = ((await projected.json()) as Json).data;
     assert.equal(projectedBody.subjectId, SUBJECT_KEY);
-    // 与 Android KnowledgeAssetDto 对齐：W4 只投影元数据，不把错题正文塞入 text(该字段仅属于 understanding)。
-    assert.equal(projectedBody.assets.every((item: Json) => Object.keys(item).sort().join(",") === "id,kind,nodeIds,status"), true);
+    // 与 Android KnowledgeAssetDto 对齐：W4 只投影元数据与当前图谱归属，不把错题正文塞入 text。
+    assert.equal(projectedBody.assets.every((item: Json) => Object.keys(item).sort().join(",")
+      === "graphState,id,kind,nodeIds,offCurrentGraph,status"), true);
+    assert.equal(projectedBody.assets.every((item: Json) => item.graphState === "linked" && !item.offCurrentGraph), true);
     const localKeyProjected = await assets(owner, SUBJECT_KEY);
     assert.equal(localKeyProjected.status, 200);
     assert.deepEqual(((await localKeyProjected.json()) as Json).data.assets, projectedBody.assets);
