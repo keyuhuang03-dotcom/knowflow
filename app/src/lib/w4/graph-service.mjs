@@ -317,11 +317,26 @@ function readCanonicalMistakes(db, identity, system, reader) {
     fail(503, 'ASSET_SOURCE_UNAVAILABLE', 'canonical W3 asset source is unavailable');
   }
   if (!Array.isArray(rows)) fail(503, 'ASSET_SOURCE_UNAVAILABLE', 'canonical W3 asset source is unavailable');
-  const counts = new Map();
+  // A home mistake is one stable asset ID, no matter how many nodes it links to.
+  // Canonical adapters normally return unique rows, but the contract is enforced
+  // here as well so an adapter retry/join cannot double-count on either page.
+  const byId = new Map();
   for (const row of rows) {
+    if (!row || !isId(row.id) || !Array.isArray(row.nodeIds)) {
+      fail(503, 'ASSET_SOURCE_UNAVAILABLE', 'canonical W3 asset rows are invalid');
+    }
+    const existing = byId.get(row.id) ?? new Set();
+    for (const nodeId of row.nodeIds) {
+      if (typeof nodeId === 'string') existing.add(nodeId);
+    }
+    byId.set(row.id, existing);
+  }
+  const normalizedRows = [...byId].map(([id, nodeIds]) => ({ id, nodeIds: [...nodeIds] }));
+  const counts = new Map();
+  for (const row of normalizedRows) {
     for (const nodeId of row.nodeIds) counts.set(nodeId, (counts.get(nodeId) ?? 0) + 1);
   }
-  return { rows, counts };
+  return { rows: normalizedRows, counts };
 }
 
 function buildGraphDto(db, identity, system, versionRow, canonicalMistakeReader = null) {

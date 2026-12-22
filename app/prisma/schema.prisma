@@ -397,11 +397,32 @@ model AccountMistake {
   reviewStatus String   @default("pending")
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+  // Local candidate for PRD AC-035: deletion is a lifecycle state, never physical loss.
+  deletedAt    DateTime?
+  revision     Int      @default(1)
   user         User     @relation(fields: [userId], references: [id], onDelete: Restrict)
   nodeLinks    AccountMistakeNode[]
   confirmations AccountMistakeConfirmation[]
+  histories    AccountMistakeHistory[]
 
   @@index([userId, createdAt])
+}
+
+// Immutable evidence snapshots for the unified account mistake. Grading/display
+// code can recover the original answer and linked nodes as they were at each revision,
+// including the revision before a logical deletion. No public admin endpoint is exposed.
+model AccountMistakeHistory {
+  id         String   @id @default(uuid())
+  mistakeId  String
+  userId     String
+  revision   Int
+  event      String
+  snapshot   String
+  createdAt  DateTime @default(now())
+  mistake    AccountMistake @relation(fields: [mistakeId], references: [id], onDelete: Restrict)
+
+  @@unique([mistakeId, revision])
+  @@index([userId, mistakeId])
 }
 
 // W4 第二轮隔离候选：W3 AccountMistake 是唯一正式错题记录，本表只保存它与规范知识节点的

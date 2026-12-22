@@ -303,6 +303,118 @@ test("W3 confirmed mistakes are the single W4 mistake source, with owner isolati
     assert.equal(allLinks.length, 5);
     assert.equal(allLinks.every((link) => [NODE_A, NODE_B, NODE_C].includes(link.nodeId)), true);
     assert.equal(allLinks.some((link) => link.title === "事务失败错题" && link.nodeId === NODE_C), true);
+
+    // Adapter retry/join duplicates are still one home mistake per stable ID.
+    // Node statistics count that asset once on each distinct linked node.
+    const { createKnowledgeService } = await import("../src/lib/w4/graph-service.mjs");
+    const probeDb = new DatabaseSync(w4Path);
+    try {
+      const probe = createKnowledgeService(probeDb as unknown as Parameters<typeof createKnowledgeService>[0], {
+        authenticate: async () => null,
+        canonicalMistakeReader: () => [
+          { id: "duplicate-projection-one", nodeIds: [NODE_A, NODE_B] },
+          { id: "duplicate-projection-one", nodeIds: [NODE_A, NODE_B, NODE_C] },
+          { id: "duplicate-projection-one", nodeIds: [NODE_B, NODE_B] },
+        ],
+      });
+      const identity = { userId: owner.id, role: "user" as const };
+      const deduped = probe.readGraph(identity, { subjectId: SUBJECT_KEY }) as Json;
+      assert.equal(deduped.totals.mistakes, 1);
+      assert.equal(deduped.totals.nodes, 3);
+      assert.equal(deduped.totals.litNodes, 3);
+      assert.deepEqual(deduped.nodes.map((node: Json) => [node.id, node.mistakeCount]), [
+        [NODE_A, 1], [NODE_B, 1], [NODE_C, 1],
+      ]);
+      const personal = probe.readPersonalAssets(identity, { subjectId: SUBJECT_KEY }) as Json;
+      assert.equal(personal.assets.length, 1);
+      assert.deepEqual(personal.assets[0].nodeIds, [NODE_A, NODE_B, NODE_C]);
+    } finally {
+      probeDb.close();
+    }
+
+    // AC-035 positive candidate: deletion is logical, every edit is append-only,
+    // and an old grading basis still reads the original answer after deletion.
+    const mistakeItemRoute = await import("../src/app/api/mistakes/[id]/route");
+    const historyRoute = await import("../src/app/api/mistakes/[id]/history/route");
+    const lifecycleHeaders = writeHeaders(owner);
+    const lifecycle = await create(owner, {
+      ...confirmed(subject.id, "lifecycle-action-0001", [NODE_A, NODE_B], "历史留痕错题", "作答原始题干"),
+      userWork: "原作答：使用夹逼准则得 1",
+    });
+    assert.equal(lifecycle.status, 201, JSON.stringify(await lifecycle.clone().json()));
+    const lifecycleRow = (await lifecycle.json()) as Json;
+    const lifecycleId = lifecycleRow.id as string;
+    assert.equal(lifecycleRow.revision, 1);
+    const storedLifecycle = await prisma.$queryRaw<Array<{ userId: string; deletedAt: Date | null }>>`
+      SELECT userId,deletedAt FROM AccountMistake WHERE id = ${lifecycleId}`;
+    assert.equal(storedLifecycle.length, 1);
+    assert.equal(storedLifecycle[0].userId, owner.id);
+    assert.equal(storedLifecycle[0].deletedAt, null);
+    const itemCtx = { params: Promise.resolve({ id: lifecycleId }) };
+    const patched = await mistakeItemRoute.PATCH(
+      make("PATCH", `/api/mistakes/${lifecycleId}`, lifecycleHeaders,
+        { userWork: "修订作答：补充定义域检查", userNote: "订正说明", reviewStatus: "reviewing" }),
+      itemCtx,
+    );
+    assert.equal(patched.status, 200, JSON.stringify(await patched.clone().json()));
+    const patchedRow = (await patched.json()) as Json;
+    assert.equal(patchedRow.revision, 2);
+    assert.equal(patchedRow.userWork, "修订作答：补充定义域检查");
+    const otherDelete = await mistakeItemRoute.DELETE(
+      make("DELETE", `/api/mistakes/${lifecycleId}`, writeHeaders(admin)), itemCtx,
+    );
+    assert.equal(otherDelete.status, 404, JSON.stringify(await otherDelete.clone().json()));
+    const deleted = await mistakeItemRoute.DELETE(
+      make("DELETE", `/api/mistakes/${lifecycleId}`, lifecycleHeaders), itemCtx,
+    );
+    assert.equal(deleted.status, 200, JSON.stringify(await deleted.clone().json()));
+    const deletedBody = (await deleted.json()) as Json;
+    assert.equal(deletedBody.deleted, true);
+    assert.equal(deletedBody.revision, 3);
+    const liveAfterDelete = await mistakeItemRoute.GET(
+      make("GET", `/api/mistakes/${lifecycleId}`, bearer(owner.token)), itemCtx,
+    );
+    assert.equal(liveAfterDelete.status, 404);
+    const afterDelete = ((await (await graph(owner, graphPath)).json()) as Json).data;
+    assert.equal(afterDelete.totals.mistakes, 3);
+    assert.equal(afterDelete.nodes.find((node: Json) => node.id === NODE_A).mistakeCount, 3);
+    const listed = (await (await mistakes(owner)).json()) as Json[];
+    assert.equal(listed.some((row) => row.id === lifecycleId), false);
+    const retained = await prisma.$queryRaw<Array<{ deletedAt: Date | null; revision: number; links: bigint; confirmations: bigint }>>`
+      SELECT m.deletedAt, m.revision,
+        (SELECT count(*) FROM AccountMistakeNode l WHERE l.mistakeId = m.id) AS links,
+        (SELECT count(*) FROM AccountMistakeConfirmation c WHERE c.mistakeId = m.id) AS confirmations
+      FROM AccountMistake m WHERE m.id = ${lifecycleId} AND m.userId = ${owner.id}`;
+    assert.ok(retained[0].deletedAt);
+    assert.equal(retained[0].revision, 3);
+    assert.equal(Number(retained[0].links), 2);
+    assert.equal(Number(retained[0].confirmations), 1);
+    const historyCtx = { params: Promise.resolve({ id: lifecycleId }) };
+    const historyResponse = await historyRoute.GET(
+      make("GET", `/api/mistakes/${lifecycleId}/history`, bearer(owner.token)), historyCtx,
+    );
+    assert.equal(historyResponse.status, 200);
+    const history = ((await historyResponse.json()) as Json).history as Json[];
+    assert.deepEqual(history.map((entry) => entry.event), ["confirmed_created", "updated", "deleted"]);
+    assert.equal(history[0].snapshot.userWork, "原作答：使用夹逼准则得 1");
+    assert.deepEqual(history[0].snapshot.knowledgeNodeIds, [NODE_A, NODE_B]);
+    assert.equal(history[1].snapshot.userWork, "修订作答：补充定义域检查");
+    assert.equal(history[1].snapshot.userNote, "订正说明");
+    assert.ok(history[2].snapshot.deletedAt);
+    assert.equal(history[2].snapshot.content, "作答原始题干");
+    const otherHistory = await historyRoute.GET(
+      make("GET", `/api/mistakes/${lifecycleId}/history`, bearer(admin.token)), historyCtx,
+    );
+    assert.equal(otherHistory.status, 404);
+    const replayAfterDelete = await create(owner, {
+      ...confirmed(subject.id, "lifecycle-action-0001", [NODE_A, NODE_B], "历史留痕错题", "作答原始题干"),
+      userWork: "原作答：使用夹逼准则得 1",
+    });
+    assert.equal(replayAfterDelete.status, 409);
+    assert.equal(((await replayAfterDelete.json()) as Json).error.code, "CONFIRMATION_HISTORY_RETAINED");
+    const replayCount = await prisma.$queryRaw<Array<{ n: bigint }>>`
+      SELECT count(*) AS n FROM AccountMistake WHERE title = '历史留痕错题'`;
+    assert.equal(Number(replayCount[0].n), 1);
   } finally {
     closeKnowledgeRuntime();
     await prisma.$disconnect();

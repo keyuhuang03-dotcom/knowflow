@@ -201,7 +201,7 @@ function readCanonicalMistakesFromW3(userId: string, subjectId: string) {
     }
     const rows = db.prepare(`SELECT m.id
       FROM AccountMistake m
-      WHERE m.userId = ? AND EXISTS (
+      WHERE m.userId = ? AND m.deletedAt IS NULL AND EXISTS (
         SELECT 1 FROM AccountMistakeNode l JOIN KnowledgeNode n ON n.id = l.nodeId
         WHERE l.mistakeId = m.id AND n.subjectId = ?
       )

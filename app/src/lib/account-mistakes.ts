@@ -5,10 +5,11 @@ import { readBounded } from "./request-guard";
 
 // W1 resources have no account ownership column, including their historical images and jobs.
 // Isolate W2 rows from legacy global lists, backup/restore, workers and file handlers.
-const fields = Prisma.sql`id,title,content,userNote,userWork,source,reviewStatus,createdAt,updatedAt`;
+const fields = Prisma.sql`id,title,content,userNote,userWork,source,reviewStatus,createdAt,updatedAt,deletedAt,revision`;
 type Saved = {
   id: string; title: string; content: string; userNote: string | null; userWork: string | null;
   source: string | null; reviewStatus: string; createdAt: Date; updatedAt: Date;
+  deletedAt: Date | null; revision: number;
 };
 type Context = { params: Promise<{ id: string }> };
 const limits = { title:180, content:16000, userNote:16000, userWork:16000, source:500, reviewStatus:30 };
@@ -95,9 +96,27 @@ function confirmedView(row: Saved, nodeIds: string[], replayed: boolean) {
     idempotencyReplay: replayed };
 }
 
+// Append-only evidence for the unified authoritative record. The live row is
+// the current projection; history is never rewritten or removed by user edits.
+async function writeHistory(
+  tx: Prisma.TransactionClient, row: Saved, userId: string, event: string, suppliedNodeIds?: string[],
+) {
+  const nodeIds = suppliedNodeIds ?? (await tx.$queryRaw<Array<{ nodeId: string }>>`
+    SELECT nodeId FROM AccountMistakeNode WHERE mistakeId = ${row.id} ORDER BY nodeId`).map((link) => link.nodeId);
+  const snapshot = JSON.stringify({
+    schemaVersion: 1, id: row.id, title: row.title, content: row.content,
+    userNote: row.userNote, userWork: row.userWork, source: row.source, reviewStatus: row.reviewStatus,
+    createdAt: row.createdAt, updatedAt: row.updatedAt, deletedAt: row.deletedAt, revision: row.revision,
+    knowledgeNodeIds: [...nodeIds].sort(), linksConfirmed: nodeIds.length > 0,
+  });
+  await tx.$executeRaw`INSERT INTO AccountMistakeHistory
+    (id,mistakeId,userId,revision,event,snapshot,createdAt)
+    VALUES (${randomUUID()},${row.id},${userId},${row.revision},${event},${snapshot},CURRENT_TIMESTAMP)`;
+}
+
 export async function listOwned(_req: Request, userId: string) {
   const rows = await prisma.$queryRaw<Saved[]>`SELECT ${fields} FROM AccountMistake
-    WHERE userId=${userId} ORDER BY createdAt DESC, id DESC`;
+    WHERE userId=${userId} AND deletedAt IS NULL ORDER BY createdAt DESC, id DESC`;
   return Response.json(rows.map(publicView));
 }
 
@@ -109,11 +128,15 @@ export async function createOwned(req: Request, userId: string) {
   const content = patch.content;
   if (!title || !content) return patchError();
   if (input.kind === "plain") {
-    const [row] = await prisma.$queryRaw<Saved[]>`
-      INSERT INTO AccountMistake (id,userId,title,content,userNote,userWork,source,reviewStatus,updatedAt)
-      VALUES (${randomUUID()},${userId},${title},${content},${patch.userNote ?? null},
-        ${patch.userWork ?? null},${patch.source ?? null},${patch.reviewStatus ?? "pending"},CURRENT_TIMESTAMP)
-      RETURNING ${fields}`;
+    const row = await prisma.$transaction(async (tx) => {
+      const [created] = await tx.$queryRaw<Saved[]>`
+        INSERT INTO AccountMistake (id,userId,title,content,userNote,userWork,source,reviewStatus,updatedAt)
+        VALUES (${randomUUID()},${userId},${title},${content},${patch.userNote ?? null},
+          ${patch.userWork ?? null},${patch.source ?? null},${patch.reviewStatus ?? "pending"},CURRENT_TIMESTAMP)
+        RETURNING ${fields}`;
+      await writeHistory(tx, created, userId, "created");
+      return created;
+    });
     return Response.json(publicView(row), { status: 201 });
   }
 
@@ -131,6 +154,8 @@ export async function createOwned(req: Request, userId: string) {
         const [existing] = await tx.$queryRaw<Saved[]>`
           SELECT ${fields} FROM AccountMistake WHERE id = ${prior[0].mistakeId} AND userId = ${userId}`;
         if (!existing) throw new ConfirmedMistakeError(409, "CONFIRMATION_INCONSISTENT", "确认记录对应的错题不存在");
+        if (existing.deletedAt) {
+          throw new ConfirmedMistakeError(409, "CONFIRMATION_HISTORY_RETAINED", "该确认操作对应的错题已逻辑删除并保留历史，不能重放复活"); }
         const links = await tx.$queryRaw<Array<{ nodeId: string }>>`
           SELECT nodeId FROM AccountMistakeNode WHERE mistakeId = ${existing.id} ORDER BY nodeId`;
         return { row: existing, nodeIds: links.map((link) => link.nodeId), replayed: true };
@@ -157,6 +182,7 @@ export async function createOwned(req: Request, userId: string) {
       await tx.$executeRaw`
         INSERT INTO AccountMistakeConfirmation (userId,actionId,requestHash,mistakeId,createdAt)
         VALUES (${userId},${knowledge.clientActionId},${requestHash},${id},CURRENT_TIMESTAMP)`;
+      await writeHistory(tx, row, userId, "confirmed_created", knowledge.nodeIds);
       return { row, nodeIds: knowledge.nodeIds, replayed: false };
     });
     return Response.json(confirmedView(result.row, result.nodeIds, result.replayed), { status: result.replayed ? 200 : 201 });
@@ -171,7 +197,7 @@ export async function createOwned(req: Request, userId: string) {
 export async function getOwned(_req: Request, userId: string, { params }: Context) {
   const { id } = await params;
   const [row] = await prisma.$queryRaw<Saved[]>`SELECT ${fields}
-    FROM AccountMistake WHERE id=${id} AND userId=${userId}`;
+    FROM AccountMistake WHERE id=${id} AND userId=${userId} AND deletedAt IS NULL`;
   return row ? Response.json(publicView(row)) : notFound();
 }
 
@@ -179,22 +205,53 @@ export async function patchOwned(req: Request, userId: string, { params }: Conte
   const { id } = await params;
   const patch = await readFields(req);
   if (!patch) return patchError();
-  const [row] = await prisma.$queryRaw<Saved[]>`UPDATE AccountMistake SET
-    title=coalesce(${patch.title ?? null},title), content=coalesce(${patch.content ?? null},content),
-    userNote=coalesce(${patch.userNote ?? null},userNote), userWork=coalesce(${patch.userWork ?? null},userWork),
-    source=coalesce(${patch.source ?? null},source), reviewStatus=coalesce(${patch.reviewStatus ?? null},reviewStatus),
-    updatedAt=CURRENT_TIMESTAMP
-    WHERE id=${id} AND userId=${userId} RETURNING ${fields}`;
+  const row = await prisma.$transaction(async (tx) => {
+    const [active] = await tx.$queryRaw<Saved[]>`SELECT ${fields} FROM AccountMistake
+      WHERE id=${id} AND userId=${userId} AND deletedAt IS NULL`;
+    if (!active) return null;
+    const [updated] = await tx.$queryRaw<Saved[]>`UPDATE AccountMistake SET
+      title=coalesce(${patch.title ?? null},title), content=coalesce(${patch.content ?? null},content),
+      userNote=coalesce(${patch.userNote ?? null},userNote), userWork=coalesce(${patch.userWork ?? null},userWork),
+      source=coalesce(${patch.source ?? null},source), reviewStatus=coalesce(${patch.reviewStatus ?? null},reviewStatus),
+      updatedAt=CURRENT_TIMESTAMP, revision=revision+1
+      WHERE id=${id} AND userId=${userId} AND deletedAt IS NULL RETURNING ${fields}`;
+    await writeHistory(tx, updated, userId, "updated");
+    return updated;
+  });
   return row ? Response.json(publicView(row)) : notFound();
 }
 
 export async function deleteOwned(_req: Request, userId: string, { params }: Context) {
   const { id } = await params;
-  const [confirmation] = await prisma.$queryRaw<Array<{ actionId: string }>>`
-    SELECT actionId FROM AccountMistakeConfirmation WHERE userId = ${userId} AND mistakeId = ${id} LIMIT 1`;
-  if (confirmation) {
-    return Response.json({ error: { code: "MISTAKE_HISTORY_PROTECTED", message: "已由人工确认保存的错题保留历史关系，不支持直接删除" } }, { status: 409 });
-  }
-  const count = await prisma.$executeRaw`DELETE FROM AccountMistake WHERE id=${id} AND userId=${userId}`;
-  return count ? Response.json({ ok:true }) : notFound();
+  const result = await prisma.$transaction(async (tx) => {
+    const [active] = await tx.$queryRaw<Saved[]>`SELECT ${fields} FROM AccountMistake
+      WHERE id=${id} AND userId=${userId} AND deletedAt IS NULL`;
+    if (!active) return null;
+    // v1 controlled logical deletion: retain the row, all node links, confirmation
+    // idempotency evidence and immutable snapshots. Physical erasure requires a
+    // separately approved retention/erasure decision and is not exposed here.
+    const [deleted] = await tx.$queryRaw<Saved[]>`UPDATE AccountMistake SET
+      deletedAt=CURRENT_TIMESTAMP, updatedAt=CURRENT_TIMESTAMP, revision=revision+1
+      WHERE id=${id} AND userId=${userId} AND deletedAt IS NULL RETURNING ${fields}`;
+    await writeHistory(tx, deleted, userId, "deleted");
+    return deleted;
+  });
+  return result ? Response.json({ ok: true, id: result.id, deleted: true, deletedAt: result.deletedAt,
+    revision: result.revision }) : notFound();
+}
+
+export async function listHistoryOwned(_req: Request, userId: string, { params }: Context) {
+  const { id } = await params;
+  const rows = await prisma.$queryRaw<Array<{
+    revision: number; event: string; snapshot: string; createdAt: Date;
+  }>>`SELECT revision,event,snapshot,createdAt FROM AccountMistakeHistory
+    WHERE userId=${userId} AND mistakeId=${id} ORDER BY revision ASC`;
+  if (!rows.length) return notFound();
+  return Response.json({
+    mistakeId: id,
+    history: rows.map((row) => ({
+      revision: row.revision, event: row.event, createdAt: row.createdAt,
+      snapshot: JSON.parse(row.snapshot) as unknown,
+    })),
+  });
 }

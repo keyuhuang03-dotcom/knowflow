@@ -86,6 +86,14 @@ test("all business API and uploaded-file exports carry independent access guards
       for (const alias of aliases) assert.equal(alias[1], "handler", p);
       continue;
     }
+    if (route === "src/app/api/mistakes/[id]/history/route.ts") {
+      // W3/W4 历史证据也是账号私有数据：旧 withAccess 只允许 legacy 调用，
+      // 外层必须由独立会话守卫确认账号归属，不能仅因路由位于 mistakes 下就放行。
+      assert.match(source, /export const GET = withAccountAccess\(\s*withAccess\(/, p);
+      assert.match(source, /listHistoryOwned,?\s*\);/, p);
+      assert.doesNotMatch(source, /export const (POST|PUT|PATCH|DELETE) =/, p);
+      continue;
+    }
     const isDual = /^src\/app\/api\/mistakes\/(?:\[id\]\/)?route\.ts$/.test(p.replaceAll("\\", "/"));
     assert.match(source, isDual
       ? /export const (GET|POST|PUT|PATCH|DELETE) = withAccountAccess\(withAccess\(/
