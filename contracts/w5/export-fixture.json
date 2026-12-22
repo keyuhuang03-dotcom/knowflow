@@ -1,0 +1,31 @@
+{
+  "purpose": "Synthetic renderer acceptance input",
+  "pageFormat": "A4_PORTRAIT",
+  "layouts": ["FOLLOW_QUESTION", "AT_END"],
+  "nodes": ["limits", "continuity"],
+  "assets": [
+    {
+      "kind": "mistake",
+      "id": "synthetic-a",
+      "revision": 1,
+      "nodeIds": ["limits", "continuity"],
+      "blocks": [
+        {"kind": "latex", "value": "\\lim_{x\\to0} x"},
+        {"kind": "image", "value": "synthetic-diagram"}
+      ],
+      "answer": [{"kind": "text", "value": "0"}]
+    }
+  ],
+  "images": {
+    "synthetic-diagram": {
+      "mediaType": "image/png",
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII="
+    }
+  },
+  "expectations": {
+    "renderedAssetCount": 1,
+    "answerQuestionNumber": 1,
+    "omitEmptySections": ["note"],
+    "repeatParagraphCountForPagination": 100
+  }
+}
