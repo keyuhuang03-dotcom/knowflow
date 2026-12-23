@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, develop/competition]
   push:
-    branches: [main, develop/competition]
+    branches: [main, develop/competition, codex/w5-shared-backend]
 
 permissions:
   contents: read
@@ -39,4 +39,11 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - name: W5 isolated practice, A4 and material HTTP contracts
+        working-directory: .
+        run: |
+          export W5_BROWSER="$(command -v google-chrome)"
+          test -x "$W5_BROWSER"
+          export W5_KATEX_MODULE="$(node --input-type=module -e 'import {pathToFileURL} from "node:url"; console.log(pathToFileURL(process.cwd() + "/app/node_modules/katex/dist/katex.mjs").href)')"
+          node --test contracts/w5/mock.test.mjs contracts/w5/candidate.test.mjs contracts/w5/material-intake.test.mjs
       - run: npm run build -- --webpack
