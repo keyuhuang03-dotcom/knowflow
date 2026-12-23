@@ -303,22 +303,51 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
   });
 }
 
+// Only transcribe unambiguous, single-symbol native-text scripts. Keep
+// fractions, roots and other layout-sensitive expressions as source text;
+// the original page and FORMULA_REVIEW remain available for correction.
+function nativeStemBlocks(text) {
+  const sup = Object.fromEntries(Array.from('⁰¹²³⁴⁵⁶⁷⁸⁹ⁿ⁺⁻').map((c,i)=>[c,'0123456789n+-'[i]]));
+  const sub = Object.fromEntries(Array.from('₀₁₂₃₄₅₆₇₈₉ₙ₊₋').map((c,i)=>[c,'0123456789n+-'[i]]));
+  const matches = text.matchAll(/(?<![A-Za-z0-9])([A-Za-z0-9])([⁰¹²³⁴⁵⁶⁷⁸⁹ⁿ⁺⁻]+|[₀₁₂₃₄₅₆₇₈₉ₙ₊₋]+)(?![A-Za-z0-9⁰¹²³⁴⁵⁶⁷⁸⁹ⁿ⁺⁻₀₁₂₃₄₅₆₇₈₉ₙ₊₋])/gu);
+  const blocks = [];
+  let offset = 0;
+  for (const match of matches) {
+    const [token,base,scripts] = match;
+    const isSuper = Object.hasOwn(sup,scripts[0]);
+    const value = Array.from(scripts,c=>(isSuper?sup:sub)[c]).join('');
+    if (!/^[0-9n]+(?:[+-][0-9n]+)*$/.test(value)) continue;
+    if (match.index > offset) blocks.push({type:'text',text:text.slice(offset,match.index)});
+    blocks.push({type:'math',latex:base+(isSuper?'^':'_')+'{'+value+'}'});
+    offset = match.index + token.length;
+  }
+  if (offset < text.length || !blocks.length) blocks.push({type:'text',text:text.slice(offset)});
+  // The existing edit DTO permits at most 100 blocks; preserve the source
+  // rather than create an uneditable draft.
+  return blocks.length > 100 ? [{type:'text',text}] : blocks;
+}
+
 function solutionDerivation(solution) {
   if (!solution || !Array.isArray(solution.blocks)) return null;
   const blocks = solution.blocks
     .filter(block => typeof block?.text === 'string' &&
-      /^\s*(?:参考答案|答案|解析|解答|解[:：]|Answer|Solution)/i.test(block.text))
+      /^\s*(?:参考答案|答案|解析|解答|证明[:：]|解[:：]|Answer|Solution)/i.test(block.text))
     .map(block => ({type:'text',text:block.text}));
   return blocks.length ? blocks : null;
 }
 
-export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
+// Test callers may shorten the process deadline; the worker entry point keeps
+// the production limit. Never expose these options through HTTP or user input.
+export async function runPdfJob(db,root,python,extractor,ocrEvidence,timeoutMs = 120000) {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) {
+    throw new RangeError('Invalid PDF extraction timeout');
+  }
   const claim = transaction(db,() => {
     db.prepare("UPDATE PdfJob SET status='TIMED_OUT',failure='EXTRACTION_TIMEOUT',lease=NULL WHERE status='RUNNING' AND deadline<=?").run(Date.now());
     const job = db.prepare("SELECT * FROM PdfJob WHERE status='QUEUED' ORDER BY rowid LIMIT 1").get();
     if (!job) return;
     job.lease = randomUUID();
-    db.prepare("UPDATE PdfJob SET status='RUNNING',lease=?,deadline=? WHERE id=?").run(job.lease,Date.now()+130000,job.id);
+    db.prepare("UPDATE PdfJob SET status='RUNNING',lease=?,deadline=? WHERE id=?").run(job.lease,Date.now()+timeoutMs+10000,job.id);
     return job;
   });
   if (!claim) return false;
@@ -334,7 +363,9 @@ export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
     outputReserved = true;
     const args = [extractor,input,output];
     if (ocrEvidence && source.hash === '07eaf3710bb569881f24406dabc484dc0b1b1e6fa6dadedd8bd439df7d94b341') args.push('--ocr-text-dir',ocrEvidence);
-    await execute(python,args,{ timeout:120000 });
+    // SIGTERM can be ignored by the extractor, leaving the single worker
+    // blocked indefinitely. Force termination at the process deadline.
+    await execute(python,args,{ timeout:timeoutMs,killSignal:'SIGKILL' });
     const result = JSON.parse(readFileSync(join(output,'result.json'),'utf8'));
     const extracted = result.layout.questions;
     if (!extracted.length || extracted.length > 100) throw Error('QUESTION_LIMIT');
@@ -359,7 +390,10 @@ export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
           ...q.imageCandidates.map(r => r.crop)]);
         return {questionId,parentQuestionId:null,subjectId:null,sourceType:'pdf_extraction',sourceDocumentId:claim.source,
           sourcePageNumbers:q.pages,sourceImageRefs:[...filenames].map(image).filter(Boolean),
-          stem:q.blocks.map(b => ({type:'text',text:b.text})),derivation:solutionDerivation(q.sourceSolution),
+          stem:result.extractor === 'native-text-v1'
+            ? (() => { const blocks = q.blocks.flatMap(b => nativeStemBlocks(b.text));
+              return blocks.length <= 100 ? blocks : q.blocks.map(b=>({type:'text',text:b.text})); })()
+            : q.blocks.map(b => ({type:'text',text:b.text})),derivation:solutionDerivation(q.sourceSolution),
           confidence:null,reviewStatus:'HUMAN_REVIEW_REQUIRED',
           regions:q.pages.map(page=>({page,cropAttachmentId:image(result.pages[page-1].render)?.attachmentId ?? null,bounds:[0,0,1,1]})),
           missingFigure:q.figureStatus==='MISSING_CANDIDATE',
