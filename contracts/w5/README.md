@@ -1,5 +1,7 @@
 # W5 共享后端隔离候选
 
+> **当前增量（2026-12-23）：W5-B.T01/T02 图片资料提题与正式题集保存候选。** 独立分支 `codex/w5-bt01-t02-20261223` 以 W3 最新固定候选 `3cccc6172aa734bc1f0c782f2e7036c63152844a` 为基线，将远端 PR #14（`6c6f95a013157c92ccd1785befef187a20e5a457`）的三项 W5 既有变更等价重放，随后追加本批变更。以下 0.1/0.2.0、既有 Android 接线、A4 导出与存储章节是继承的工程基线，不代表本批重新验收或正式关闭；本批证据与剩余签核事项另见交付目录。
+
 后端从 `6b6ef96bf7d4eccd08d43dc9f1f6992e544bcd76` 建立独立分支 `codex/w5-shared-backend`。本批从首批提交 `710e03d0ef33ae80cc1d69bc1f0e043c8ae6061f` 继续。Android 对照版本为 `75800e92181f992065b718b67ef2d2b64743a2b5`。任务与 AC 以 PRD V2.0 修订18、W1–W7 双人任务总表和联合验收检查清单为准。资产接入受 W4 V1.1 产品签核与后端技术确认约束。
 
 ## 本批隔离实施
@@ -24,6 +26,19 @@
 路径均位于 `/api/v1/practice`。0.1 原有字段仍可用，新增 SERVICE_UNAVAILABLE 属于 HTTP 503。客户端应保留通用 503 处理。正式入库、错题回流和清理契约未冻结，本批没有新增对外写入接口。
 
 回归运行 `node --test contracts/w5/mock.test.mjs contracts/w5/candidate.test.mjs`。设置 W5_BROWSER 为 Chrome 可执行文件路径、W5_KATEX_MODULE 为 KaTeX ESM 文件 URL 可启用真实 PDF 回归。设置 W5_EVIDENCE 为证据目录可保存样张。
+
+### 0.3.0 图片资料提题与正式题集候选
+
+- 所有路径仍位于 `/api/v1/practice`，会话账号是唯一所有者来源。`material-http-handler.mjs` 是候选 HTTP 适配层；`material-server.mjs` 只绑定回环地址并显式注入认证。它尚未挂入正式 Next 路由，也不替代生产 W2 认证、附件存储或权威题集库。
+- `POST material-images` 接收 `UploadMaterialImage { fileName, mimeType, contentBase64 }`，仅允许 PNG/JPEG/WebP、20 MiB 内；保留原始字节、SHA-256 与同账号私有读取。`GET material-images/{imageId}` 返回元数据，`GET .../content` 返回原始内容并校验同一账号。
+- `POST material-jobs { attachmentId, mode }` 创建稳定任务。当前唯一验收模式为 `ARCHIVE_REPLAY`，响应明确 `liveAiUsed:false` 和归档版本；`LIVE_AI` 未启用且不产生任务，不会静默改用实时模型或调用付费 AI。
+- `GET material-jobs/{jobId}` 返回 `QUEUED/PROCESSING/PARTIAL/READY/FAILED/ABANDONED`、失败原因、尝试历史、结构化题目及统计。`POST .../retry` 只接受 `FAILED` 且保留历史；`POST .../abandon` 只接受 `FAILED` 并保留原失败原因。Worker 用租约及 CAS 防止过期结果回写。
+- 题目按稳定 `id + revision` 保存。`PUT .../questions/{questionId}` 提交完整题干、选项、答案、解析、插图角色及 `expectedRevision`；历史版本只追加。`POST .../figures/{figureId}/supplement` 只补同一账号上传的缺失必需图片，不改写旧版本。
+- 当前缺图规则：`PRESENT` 只能由服务端验证的真实附件推导；`REQUIRED` 缺失时任务为 `PARTIAL`、题目标记 `INCOMPLETE` 并带 `REQUIRED_FIGURE_MISSING`，阻断正式题集保存。`OPTIONAL` 缺失有独立标记但不阻断。缺少答案可标 `MISSING` 并提示复核，当前不阻断 `COMPLETE` 或正式保存；不得自行添加“必须收严/放松”的产品规则。
+- `POST question-sets { title, jobId, expectedJobRevision, questionIds }` 只允许保存同账号当前任务中已人工确认且完整的最新题目快照；`GET question-sets/{id}` 默认读最新版本并可按 `?revision=` 读取旧版本；`PUT` 以 `expectedRevision` 发布新不可变版本。已发布版本保留其题目、来源和修订引用。
+- 所有写接口要求 UUID `Idempotency-Key`，同账号、同操作、同规范化输入重放原成功响应，同键不同输入返回 `409 IDEMPOTENCY_CONFLICT`。修订冲突为 `409 REVISION_CONFLICT`，非法状态为 `409 INVALID_STATE`，其他账号资源表现为 `404 RESOURCE_NOT_FOUND`。保存、修订、幂等记录和引用同事务提交，失败不留下半完成版本或关系。
+- 真实 HTTP 合成入口：`node contracts/w5/material-http-acceptance.mjs`；单独起回环候选：`node contracts/w5/material-server.mjs`，需显式设置 `W5_MATERIAL_DB_PATH`、`W5_MATERIAL_PORT`、`W5_MATERIAL_SYNTHETIC_TOKENS`。后者仅为隔离测试认证，不得用于正式环境。OpenAPI 与 DTO 同源生成，二者与候选实现一起审阅。
+- Android 接线的固定输入是 DTO/OpenAPI 和候选 HTTP；本批未修改 Android 业务页面，也未完成真实设备或生产环境接入。实现时应复用现有私有附件上传、账号世代取消/拒绝旧响应与幂等键工具；用服务端 `id` 作节点/题目稳定标识，以 `revision`/`expectedRevision` 约束编辑和保存，分别处理 `INCOMPLETE_REQUIRED_FIGURES`、`REVISION_CONFLICT`、`IDEMPOTENCY_CONFLICT` 与 `SESSION_INVALID`，不把预览或归档回放显示为实时 AI 结果。
 
 ## Android 接入
 

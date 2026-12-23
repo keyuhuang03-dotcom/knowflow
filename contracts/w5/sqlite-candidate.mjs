@@ -5,6 +5,7 @@ import { isAbsolute, resolve } from "node:path";
 const applicationId = 0x4b465735;
 const collections = ["sets", "setHeads", "attempts", "exports", "grades", "operations", "exportInputs", "references"];
 const schema = readFileSync(new URL("001-isolated.sql", import.meta.url), "utf8");
+const materialSchema = readFileSync(new URL("002-material-intake.sql", import.meta.url), "utf8");
 
 export function openPracticeDatabase(file) {
   if (!isAbsolute(file) || !file.toLowerCase().endsWith(".w5.sqlite")) {
@@ -28,9 +29,13 @@ export function openPracticeDatabase(file) {
   };
   try {
     db.exec("PRAGMA busy_timeout = 5000");
-    if (fresh) transaction(() => db.exec(`PRAGMA application_id = ${applicationId}; ${schema} PRAGMA user_version = 1;`));
-    if (db.prepare("PRAGMA application_id").get().application_id !== applicationId ||
-      db.prepare("PRAGMA user_version").get().user_version !== 1) throw new Error("Unsupported W5 database");
+    db.exec("PRAGMA foreign_keys = ON");
+    if (fresh) transaction(() => db.exec(`PRAGMA application_id = ${applicationId}; ${schema} ${materialSchema} PRAGMA user_version = 2;`));
+    const application = db.prepare("PRAGMA application_id").get().application_id;
+    const version = db.prepare("PRAGMA user_version").get().user_version;
+    if (application !== applicationId || ![1, 2].includes(version)) throw new Error("Unsupported W5 database");
+    if (version === 1) transaction(() => db.exec(`${materialSchema} PRAGMA user_version = 2;`));
+    if (db.prepare("PRAGMA user_version").get().user_version !== 2) throw new Error("W5 material schema upgrade failed");
   } catch (error) { db.close(); throw error; }
   const read = db.prepare("SELECT payload FROM practice_document WHERE collection = ? AND owner_id = ? AND item_key = ?");
   const put = db.prepare(`INSERT INTO practice_document VALUES (?, ?, ?, ?)

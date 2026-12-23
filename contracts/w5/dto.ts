@@ -20,6 +20,85 @@ export type ReferenceEdit = Transition & { itemId: string; text: string };
 export type Reference = { itemId: string; revision: Revision; text: string };
 export type History = { attempt: Attempt; grades: Grade[]; references: Reference[] };
 export type ExportPreview = { title: string; layout: Layout; items: Item[]; references: Reference[] };
-export type ErrorCode = 'INVALID_REQUEST' | 'SESSION_INVALID' | 'RESOURCE_NOT_FOUND' | 'NO_ELIGIBLE_QUESTIONS' | 'ASSET_RULES_UNAVAILABLE' | 'REVISION_CONFLICT' | 'IDEMPOTENCY_CONFLICT' | 'INVALID_STATE' | 'EXPORT_UNAVAILABLE' | 'SERVICE_UNAVAILABLE';
+export type ErrorCode = 'INVALID_REQUEST' | 'SESSION_INVALID' | 'RESOURCE_NOT_FOUND' | 'NO_ELIGIBLE_QUESTIONS' | 'ASSET_RULES_UNAVAILABLE' | 'REVISION_CONFLICT' | 'IDEMPOTENCY_CONFLICT' | 'INVALID_STATE' | 'EXPORT_UNAVAILABLE' | 'SERVICE_UNAVAILABLE'
+  | 'FILE_TOO_LARGE' | 'UNSUPPORTED_MEDIA_TYPE' | 'LIVE_AI_NOT_ENABLED' | 'INCOMPLETE_REQUIRED_FIGURES';
 export type ErrorResponse = { error: { code: ErrorCode; message: string; requestId: string } };
 export type Success<T> = { data: T };
+
+// W5-B.T01/T02 素材提题候选契约。所有路径仍位于 /api/v1/practice，归属人来自已认证会话。
+export type MaterialJobStatus = 'QUEUED' | 'PROCESSING' | 'PARTIAL' | 'READY' | 'FAILED' | 'ABANDONED';
+export type MaterialRecognitionMode = 'ARCHIVE_REPLAY';
+export type MaterialImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
+export type MaterialQuestionStatus = 'COMPLETE' | 'INCOMPLETE';
+export type MaterialFigureRole = 'REQUIRED' | 'OPTIONAL';
+export type MaterialFigureStatus = 'PRESENT' | 'MISSING';
+export type MaterialAnswerStatus = 'PRESENT' | 'MISSING' | 'UNMATCHED';
+export type MaterialAttemptStatus = 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'LEASE_EXPIRED';
+
+export type MaterialImage = { id: string; fileName: string; mimeType: MaterialImageMimeType; byteSize: number; sha256: string; createdAt: string };
+export type UploadMaterialImage = { fileName: string; mimeType: MaterialImageMimeType; contentBase64: string };
+/** `LIVE_AI` is deliberately absent from the accepted enum; attempts return LIVE_AI_NOT_ENABLED and create nothing. */
+export type CreateMaterialJob = { attachmentId: string; mode: MaterialRecognitionMode };
+
+export type MaterialBlock = { kind: 'text' | 'latex'; value: string };
+export type MaterialOption = { label: string; text: string };
+export type MaterialAnswer = { status: MaterialAnswerStatus; text: string };
+export type MaterialFigure = {
+  id: string; role: MaterialFigureRole; status: MaterialFigureStatus; caption: string;
+  /** Present only when status is PRESENT. Must belong to the authenticated owner. */
+  attachmentId?: string;
+};
+export type MaterialQuestionContent = {
+  stem: MaterialBlock[]; options: MaterialOption[]; answer: MaterialAnswer;
+  analysis: string; figures: MaterialFigure[];
+};
+export type MaterialQuestionSource = {
+  kind: 'material-image'; jobId: string; attachmentId: string; sourceKey: string; page: number; revision: number;
+};
+export type MaterialQuestion = {
+  id: string; revision: number; status: MaterialQuestionStatus;
+  /** Server-derived; a client cannot erase missing figure markers or declare them present. */
+  reasonCodes: ('REQUIRED_FIGURE_MISSING')[];
+  missingRequiredFigureIds: string[]; optionalMissingFigureIds: string[];
+  content: MaterialQuestionContent; source: MaterialQuestionSource; createdAt: string;
+};
+export type MaterialAttempt = {
+  attemptNo: number; status: MaterialAttemptStatus; startedAt: string; finishedAt: string | null;
+  failureCode: string | null; leaseExpiresAt?: string;
+};
+export type MaterialJobSource = {
+  attachmentId: string; fileName: string; mimeType: MaterialImageMimeType; byteSize: number; sha256: string;
+};
+export type MaterialJobFailure = { code: string; retryable: boolean; message: string };
+export type MaterialRecognition = {
+  mode: MaterialRecognitionMode;
+  /** Always false in this candidate; replay results are not live AI output. */
+  liveAiUsed: false;
+  archive: { archiveId: string; archiveVersion: string } | null;
+};
+export type MaterialJob = {
+  id: string; revision: number; status: MaterialJobStatus; mode: MaterialRecognitionMode;
+  recognition: MaterialRecognition; source: MaterialJobSource;
+  failure: MaterialJobFailure | null; notices: string[]; questions: MaterialQuestion[];
+  counts: { activeQuestions: number; completeQuestions: number; incompleteQuestions: number; missingAnswerQuestions: number };
+  attempts: MaterialAttempt[]; createdAt: string; updatedAt: string;
+};
+
+/** Edits the current preview; figureRoles must cover every current figure id exactly once. */
+export type CorrectMaterialQuestion = {
+  expectedRevision: number; stem: MaterialBlock[]; options: MaterialOption[]; answer: MaterialAnswer;
+  analysis: string; figureRoles: { id: string; role: MaterialFigureRole }[];
+};
+/** Attach a same-owner uploaded image to one missing figure; the server derives PRESENT status. */
+export type SupplementMaterialFigure = { expectedRevision: number; attachmentId: string };
+export type ReviseMaterialJob = { expectedRevision: number };
+/** Original preview order is kept; selected items must currently be COMPLETE. */
+export type CreateFormalQuestionSet = { title: string; jobId: string; expectedJobRevision: number; questionIds: string[] };
+/** Creates a new immutable snapshot using each selected question's newest curated revision. */
+export type UpdateFormalQuestionSet = { expectedRevision: number; title: string; questionIds: string[] };
+export type FormalQuestionSet = {
+  id: string; revision: number; status: 'CONFIRMED'; title: string;
+  source: { kind: 'material-intake'; jobId: string; jobRevision: number };
+  /** Frozen item snapshots, not mutable draft views. */
+  items: MaterialQuestion[]; createdAt: string;
+};
