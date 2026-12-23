@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { digest, transaction } from '../w2/intake-store.mjs';
@@ -11,6 +11,11 @@ const privateHeaders = { 'Cache-Control': 'private, no-store' };
 const json = (data, status = 200) => Response.json({ data }, { status, headers: privateHeaders });
 const fail = (status, code) => Response.json({ error: { code, message: code, requestId: randomUUID() } },
   { status, headers: privateHeaders });
+// Only remove objects created by the current, uncommitted operation.
+function removeUncommitted(path, recursive = false) {
+  try { rmSync(path, {force:true,recursive}); }
+  catch { console.error('W3_PDF_UNCOMMITTED_CLEANUP_FAILED'); }
+}
 export function pdfStore(root) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   // Candidate 13-table schema in a dedicated isolated database. The legacy
@@ -26,6 +31,13 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
     catch { return null; }
   }
   const asset = (user, id) => db.prepare('SELECT * FROM PdfAsset WHERE owner=? AND id=?').get(user, id);
+  function verifiedBytes(row) {
+    if (!row) return null;
+    try {
+      const bytes = readFileSync(join(root,row.object));
+      return digest(bytes) === row.hash ? bytes : null;
+    } catch { return null; }
+  }
   const job = (user, id) => db.prepare('SELECT * FROM PdfJob WHERE owner=? AND id=?').get(user, id);
   const status = row => ({ jobId: row.id, sourceId: row.source, status: row.status, revision: row.revision,
     totalQuestionCount: null, detectedQuestionCount: row.draft ? JSON.parse(row.draft).questions.length : 0,
@@ -71,7 +83,7 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
   // while the frozen HTTP DTO uses explicit null. Normalize at the boundary.
   const publicAttemptResponses = responses => responses.map(({questionId,unitId,answer}) =>
     ({questionId,unitId:unitId ?? null,answer}));
-  function write(req, user, payload, execute) {
+  function write(req, user, payload, execute, validateReplay) {
     const key = req.headers.get('idempotency-key');
     if (!key || !/^[\w-]{1,128}$/.test(key)) return fail(400, 'INVALID_REQUEST');
     const hash = digest(JSON.stringify([req.method, new URL(req.url).pathname, payload]));
@@ -86,6 +98,7 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
           result.questions = publicAttemptQuestions(result.questions);
           if (Array.isArray(result.responses)) result.responses = publicAttemptResponses(result.responses);
         }
+        if (validateReplay && !validateReplay(result)) return fail(503,'FILE_INTEGRITY_FAILED');
         return json(result, prior.status);
       }
       const result = execute();
@@ -161,10 +174,8 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
     if (collection === 'pdf-assets' && id && !action && req.method === 'GET') {
       const row = asset(user,id);
       if (!row) return fail(404,'RESOURCE_NOT_FOUND');
-      let bytes;
-      try { bytes = readFileSync(join(root,row.object)); }
-      catch { return fail(503,'FILE_INTEGRITY_FAILED'); }
-      if (digest(bytes) !== row.hash) return fail(503,'FILE_INTEGRITY_FAILED');
+      const bytes = verifiedBytes(row);
+      if (!bytes) return fail(503,'FILE_INTEGRITY_FAILED');
       return new Response(bytes,{ headers: { ...privateHeaders, 'Content-Type': row.mime,'X-Content-Type-Options':'nosniff' } });
     }
     if (collection === 'pdf-sources' && !id && req.method === 'POST') {
@@ -189,12 +200,22 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
       const bytes = Buffer.from(await file.arrayBuffer());
       if (bytes.toString('ascii',0,5) !== '%PDF-') return fail(400,'INVALID_REQUEST');
       const hash = digest(bytes);
-      return write(req,user,hash,() => {
-        const sourceId = randomUUID();
-        writeFileSync(join(root,sourceId),bytes,{ flag:'wx',mode:0o600 });
-        db.prepare('INSERT INTO PdfAsset VALUES (?,?,?,?,?,?)').run(sourceId,user,sourceId,'application/pdf',sourceId,hash);
-        return { status:201,data:{sourceId,state:'READY',mediaType:'application/pdf',byteSize:file.size} };
-      });
+      let createdPath;
+      try {
+        return write(req,user,hash,() => {
+          const sourceId = randomUUID();
+          const object = join(root,sourceId);
+          const fd = openSync(object,'wx',0o600);
+          createdPath = object;
+          try { writeFileSync(fd,bytes); }
+          finally { closeSync(fd); }
+          db.prepare('INSERT INTO PdfAsset VALUES (?,?,?,?,?,?)').run(sourceId,user,sourceId,'application/pdf',sourceId,hash);
+          return { status:201,data:{sourceId,state:'READY',mediaType:'application/pdf',byteSize:file.size} };
+        }, result => Boolean(verifiedBytes(asset(user,result.sourceId))));
+      } catch (error) {
+        if (createdPath) removeUncommitted(createdPath);
+        throw error;
+      }
     }
     if (collection !== 'pdf-extractions') return fail(404,'RESOURCE_NOT_FOUND');
     if (req.method === 'GET') {
@@ -266,6 +287,12 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
         const selected = candidate.questions.filter(q => !q.excluded && ids.includes(q.questionId));
         if (selected.length !== ids.length) return fail(400,'INVALID_REQUEST');
         if (selected.some(q=>q.missingFigure)) return fail(422,'REQUIRED_IMAGE_MISSING');
+        // The immutable set must not depend on missing or corrupted source evidence.
+        const evidenceIds = new Set([row.source, ...selected.flatMap(q => [
+          ...q.sourceImageRefs.map(ref => ref.attachmentId),
+          ...q.regions.map(region => region.cropAttachmentId).filter(Boolean),
+        ])]);
+        if ([...evidenceIds].some(ref => !verifiedBytes(asset(user,ref)))) return fail(503,'FILE_INTEGRITY_FAILED');
         const questionSetId = randomUUID();
         db.prepare('INSERT INTO PdfSet VALUES (?,?,?,?)').run(questionSetId,user,id,JSON.stringify(selected));
         db.prepare("UPDATE PdfJob SET status='SAVED' WHERE id=?").run(id);
@@ -295,20 +322,25 @@ export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
     return job;
   });
   if (!claim) return false;
+  const output = join(root,claim.lease);
+  let published = false;
+  let outputReserved = false;
   try {
     const source = db.prepare('SELECT * FROM PdfAsset WHERE id=? AND owner=?').get(claim.source,claim.owner);
     const input = join(root,source.object);
     if (digest(readFileSync(input)) !== source.hash) throw Error('INTEGRITY');
-    const output = join(root,claim.lease);
+    // Keep the existing extractor contract: it creates its own output directory.
+    if (existsSync(output)) throw Error('OUTPUT_EXISTS');
+    outputReserved = true;
     const args = [extractor,input,output];
     if (ocrEvidence && source.hash === '07eaf3710bb569881f24406dabc484dc0b1b1e6fa6dadedd8bd439df7d94b341') args.push('--ocr-text-dir',ocrEvidence);
     await execute(python,args,{ timeout:120000 });
     const result = JSON.parse(readFileSync(join(output,'result.json'),'utf8'));
     const extracted = result.layout.questions;
     if (!extracted.length || extracted.length > 100) throw Error('QUESTION_LIMIT');
-    transaction(db,() => {
+    published = transaction(db,() => {
       if (!db.prepare("SELECT 1 FROM PdfJob WHERE id=? AND status='RUNNING' AND lease=? AND deadline>?")
-        .get(claim.id,claim.lease,Date.now())) return;
+        .get(claim.id,claim.lease,Date.now())) return false;
       const assets = new Map();
       function image(file) {
         if (!/^[\w-]+\.png$/.test(file ?? '')) return null;
@@ -338,10 +370,13 @@ export async function runPdfJob(db,root,python,extractor,ocrEvidence) {
       });
       db.prepare("UPDATE PdfJob SET status='PARTIAL',draft=?,revision=1,lease=NULL WHERE id=? AND lease=?")
         .run(JSON.stringify({schemaVersion:'w3-question-candidate-2',state:'pending_human_review',questions}),claim.id,claim.lease);
+      return true;
     });
   } catch (error) {
     db.prepare("UPDATE PdfJob SET status=?,failure=?,lease=NULL WHERE id=? AND status='RUNNING' AND lease=? AND deadline>?")
       .run(error.killed?'TIMED_OUT':'FAILED',error.killed?'EXTRACTION_TIMEOUT':'PDF_INVALID',claim.id,claim.lease,Date.now());
+  } finally {
+    if (outputReserved && !published) removeUncommitted(output,true);
   }
   return true;
 }
