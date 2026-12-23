@@ -102,6 +102,9 @@ for (const [path, method, operationId, input, output, status, errorCodes] of mat
   const parameters = [...path.matchAll(/\{([^}]+)\}/g)].map(match => ({ name: match[1], in: "path", required: true, schema: text }));
   if (path === "/question-sets/{setId}" && method === "get") parameters.push({ name: "revision", in: "query", required: false, schema: rev });
   if (input) parameters.push({ name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", format: "uuid" } });
+  // The shared W2/W3 Node adapter authenticates writes for one explicit W2/W3 user.
+  // Reads are owner-scoped from the same bearer session and need no expected-owner header.
+  if (input && ["post", "put"].includes(method)) parameters.push({ name: "x-expected-user-id", in: "header", required: true, schema: text, description: "Authenticated W2/W3 User.id expected by this material write; mismatch is rejected with 401." });
   const responses = Object.fromEntries(errorCodes.map(code => [code, { description: "Candidate error", content: media(ref("Error")) }]));
   responses[status] = { description: "Success", content: output === "IMAGE"
     ? Object.fromEntries(["image/png", "image/jpeg", "image/webp"].map(type => [type, { schema: { type: "string", format: "binary" } }]))
@@ -113,6 +116,6 @@ for (const [path, method, operationId, input, output, status, errorCodes] of mat
 materialSchemas.ReviseMaterialJob = schemas.Transition;
 
 writeFileSync(new URL("openapi.json", import.meta.url), JSON.stringify({
-  openapi: "3.1.0", info: { title: "KnowFlow W5 shared practice and material intake", version: "0.3.0-candidate" },
+  openapi: "3.1.0", info: { title: "KnowFlow W5 shared practice and material intake", version: "0.4.0-shared-candidate", description: "Material intake and formal question sets use the shared W2/W3 bearer-session adapter. All material writes require x-expected-user-id plus Idempotency-Key. The inherited practice/A4 paths retain their existing separate candidate contract until wired to this adapter." },
   security: [{ bearer: [] }], paths, components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } }, schemas: { ...schemas, ...materialSchemas } },
 }, null, 2) + "\n");

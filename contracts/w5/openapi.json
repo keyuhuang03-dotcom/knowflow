@@ -2,7 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "KnowFlow W5 shared practice and material intake",
-    "version": "0.3.0-candidate"
+    "version": "0.4.0-shared-candidate",
+    "description": "Material intake and formal question sets use the shared W2/W3 bearer-session adapter. All material writes require x-expected-user-id plus Idempotency-Key. The inherited practice/A4 paths retain their existing separate candidate contract until wired to this adapter."
   },
   "security": [
     {
@@ -1474,6 +1475,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "x-expected-user-id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Authenticated W2/W3 User.id expected by this material write; mismatch is rejected with 401."
           }
         ],
         "responses": {
@@ -1738,6 +1749,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "x-expected-user-id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Authenticated W2/W3 User.id expected by this material write; mismatch is rejected with 401."
           }
         ],
         "responses": {
@@ -1927,6 +1948,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "x-expected-user-id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Authenticated W2/W3 User.id expected by this material write; mismatch is rejected with 401."
           }
         ],
         "responses": {
@@ -2036,6 +2067,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "x-expected-user-id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Authenticated W2/W3 User.id expected by this material write; mismatch is rejected with 401."
           }
         ],
         "responses": {
@@ -2154,6 +2195,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "x-expected-user-id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Authenticated W2/W3 User.id expected by this material write; mismatch is rejected with 401."
           }
         ],
         "responses": {
@@ -2281,6 +2332,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "x-expected-user-id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Authenticated W2/W3 User.id expected by this material write; mismatch is rejected with 401."
           }
         ],
         "responses": {
@@ -2381,6 +2442,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "x-expected-user-id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Authenticated W2/W3 User.id expected by this material write; mismatch is rejected with 401."
           }
         ],
         "responses": {
@@ -2577,6 +2648,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "x-expected-user-id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Authenticated W2/W3 User.id expected by this material write; mismatch is rejected with 401."
           }
         ],
         "responses": {
