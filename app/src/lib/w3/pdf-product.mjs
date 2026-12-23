@@ -55,13 +55,39 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
     return { preview:{jobId:row.id,revision:row.revision,totalQuestionCount:null,partial:true,
       candidate:{...candidate,questions}}, answers,evidence,issues };
   }
+  // Persist the complete immutable snapshot, but use the same public question
+  // projection for creation, reads, saves and old idempotency replay records.
+  function publicAttemptQuestions(questions) {
+    const withoutAnswers = value => Object.fromEntries(Object.entries(value).filter(
+      ([key]) => !['pdfAnswer','aiAnswer','manualAnswer'].includes(key)));
+    return questions.filter(q => !q.excluded).map(q => {
+      const question = withoutAnswers(q);
+      for (const key of ['excluded','regions','missingFigure']) delete question[key];
+      return {...question,derivation:question.derivation ?? null,
+        answerUnits:question.answerUnits.map(withoutAnswers)};
+    });
+  }
+  // The SQL candidate uses an absent unitId for a whole-question response,
+  // while the frozen HTTP DTO uses explicit null. Normalize at the boundary.
+  const publicAttemptResponses = responses => responses.map(({questionId,unitId,answer}) =>
+    ({questionId,unitId:unitId ?? null,answer}));
   function write(req, user, payload, execute) {
     const key = req.headers.get('idempotency-key');
     if (!key || !/^[\w-]{1,128}$/.test(key)) return fail(400, 'INVALID_REQUEST');
     const hash = digest(JSON.stringify([req.method, new URL(req.url).pathname, payload]));
     return transaction(db, () => {
       const prior = db.prepare('SELECT * FROM PdfOperation WHERE owner=? AND key=?').get(user, key);
-      if (prior) return prior.hash === hash ? json(JSON.parse(prior.result), prior.status) : fail(409, 'IDEMPOTENCY_CONFLICT');
+      if (prior) {
+        if (prior.hash !== hash) return fail(409, 'IDEMPOTENCY_CONFLICT');
+        const result = JSON.parse(prior.result);
+        const path = new URL(req.url).pathname;
+        if (/^\/api\/v1\/(?:pdf-attempts\/[^/]+|pdf-sets\/[^/]+\/attempts)$/.test(path) &&
+            Array.isArray(result.questions)) {
+          result.questions = publicAttemptQuestions(result.questions);
+          if (Array.isArray(result.responses)) result.responses = publicAttemptResponses(result.responses);
+        }
+        return json(result, prior.status);
+      }
       const result = execute();
       if (result instanceof Response) return result;
       db.prepare('INSERT INTO PdfOperation VALUES (?,?,?,?,?)').run(user,key,hash,result.status,JSON.stringify(result.data));
@@ -74,7 +100,7 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
     return { status: 202, data: status(job(user,id)) };
   }
   const attemptView = row => ({attemptId:row.id,questionSetId:row.setId,revision:row.revision,
-    questions:JSON.parse(row.snapshot),responses:JSON.parse(row.responses)});
+    questions:publicAttemptQuestions(JSON.parse(row.snapshot)),responses:publicAttemptResponses(JSON.parse(row.responses))});
   function setView(row) {
     return draftView({id:row.job,revision:1}, {questions:JSON.parse(row.content)});
   }
@@ -102,7 +128,7 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
       if (req.method === 'POST' && action === 'attempts' && !extra) {
         return write(req,user,{},()=>{
           const attempt=insertCandidateAttempt(db,user,id);
-          return {status:201,data:{attemptId:attempt.id,questionSetId:id,revision:1,questions,responses:[]}};
+          return {status:201,data:{attemptId:attempt.id,questionSetId:id,revision:1,questions:publicAttemptQuestions(JSON.parse(attempt.snapshot)),responses:[]}};
         });
       }
       return fail(404,'RESOURCE_NOT_FOUND');
@@ -123,8 +149,10 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
             allowed.has(r?.questionId) && (r.unitId===null || allowed.get(r.questionId).has(r.unitId)) &&
             typeof r.answer==='string' && r.answer.length<=10000) ||
             new Set(body.responses.map(responseKey)).size!==body.responses.length) return fail(400,'INVALID_REQUEST');
+          const stored = body.responses.map(({questionId,unitId,answer}) =>
+            unitId === null ? {questionId,answer} : {questionId,unitId,answer});
           db.prepare('UPDATE PdfAttempt SET responses=?,revision=revision+1 WHERE owner=? AND id=?')
-            .run(JSON.stringify(body.responses),user,id);
+            .run(JSON.stringify(stored),user,id);
           return {status:200,data:attemptView(read())};
         });
       }

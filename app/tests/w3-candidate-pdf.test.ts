@@ -24,7 +24,7 @@ test("candidate PDF runtime keeps versions, image refs, and attempts consistent"
       "const out=process.argv[3];fs.mkdirSync(out,{recursive:true});",
       "fs.writeFileSync(path.join(out,'page1.png'),Buffer.from([137,80,78,71,1]));",
       "const block={page:1,box:[0,0,1,1],text:'Find x'};",
-      "const result={layout:{questions:[{pages:[1],formulaRegions:[],imageCandidates:[],blocks:[block],sourceSolution:null,sourceAnswers:[],units:[{page:1,box:[0,0,1,1],number:'1'}],figureStatus:'OK'}]},pages:[{render:'page1.png'}]};",
+      "const result={layout:{questions:[{pages:[1],formulaRegions:[],imageCandidates:[],blocks:[block],sourceSolution:null,sourceAnswers:[{text:'fixture reference answer'}],units:[{page:1,box:[0,0,1,1],number:'1'}],figureStatus:'OK'}]},pages:[{render:'page1.png'}]};",
       "fs.writeFileSync(path.join(out,'result.json'),JSON.stringify(result));",
     ].join("\n"));
     assert.equal(await runPdfJob(db, root, process.execPath, extractor, undefined), true);
@@ -54,7 +54,53 @@ test("candidate PDF runtime keeps versions, image refs, and attempts consistent"
       method: "POST", headers: { ...headers, "idempotency-key": "attempt-1" }, body: "{}",
     }));
     assert.equal(attemptResponse.status, 201);
-    const attempt = db.prepare("SELECT * FROM PdfAttempt WHERE id=?").get((await attemptResponse.json()).data.attemptId);
+    const initial = (await attemptResponse.json()).data;
+    const attempt = db.prepare("SELECT * FROM PdfAttempt WHERE id=?").get(initial.attemptId);
+    const attemptUrl = `https://app.example/api/v1/pdf-attempts/${initial.attemptId}`;
+    const restored = await route(new Request(attemptUrl, { headers }));
+    assert.equal(restored.status, 200);
+    assert.deepEqual((await restored.json()).data, initial,
+      "reopening an attempt must return the same public question DTO as creating it");
+    assert.equal(JSON.stringify(initial.questions).includes("fixture reference answer"), false);
+    const body = { revision: 1, responses: [
+      { questionId, unitId: null, answer: "my response" },
+      { questionId, unitId: initial.questions[0].answerUnits[0].unitId, answer: "unit response" },
+    ] };
+    const save = (key: string) => route(new Request(attemptUrl, {
+      method: "PATCH", headers: { ...headers, "idempotency-key": key }, body: JSON.stringify(body),
+    }));
+    const saved = await save("save-1");
+    assert.equal(saved.status, 200);
+    const savedView = (await saved.json()).data;
+    assert.deepEqual(savedView.questions, initial.questions);
+    assert.equal(savedView.revision, 2);
+    assert.deepEqual(savedView.responses, body.responses);
+    const stored = db.prepare("SELECT snapshot,responses FROM PdfAttempt WHERE id=?").get(initial.attemptId);
+    assert.equal(stored.snapshot, version.content);
+    assert.equal(Object.hasOwn(JSON.parse(stored.responses)[0], "unitId"), false);
+    // A prior-version idempotency record can contain the raw stored snapshot.
+    // Replaying after upgrading must not expose the reference answer either.
+    db.prepare("UPDATE PdfOperation SET result=? WHERE owner=? AND key=?")
+      .run(JSON.stringify({ ...savedView, questions: JSON.parse(attempt.snapshot) }), "owner", "save-1");
+    const replay = await save("save-1");
+    assert.equal(replay.status, 200);
+    assert.deepEqual((await replay.json()).data, savedView);
+    assert.equal((await save("save-stale")).status, 409);
+    const otherAccess = async (_invalid: unknown, owned: Owned) => (req: Request) => owned(req, "other");
+    const otherRoute = await pdfRoutes(db, root, otherAccess, async (req: Request) => new Uint8Array(await req.arrayBuffer()));
+    const other = await otherRoute(new Request(attemptUrl, { headers: { ...headers, "x-expected-user-id": "other" } }));
+    assert.equal(other.status, 404);
+    const finalView = await route(new Request(attemptUrl, { headers }));
+    assert.deepEqual((await finalView.json()).data, savedView);
+    const reopenedDb = pdfStore(root);
+    try {
+      const reopenedRoute = await pdfRoutes(reopenedDb, root, access, async (req: Request) => new Uint8Array(await req.arrayBuffer()));
+      const reopened = await reopenedRoute(new Request(attemptUrl, { headers }));
+      assert.equal(reopened.status, 200);
+      assert.deepEqual((await reopened.json()).data, savedView);
+    } finally {
+      reopenedDb.close();
+    }
     assert.equal(attempt.setVersion, 1);
     assert.equal(attempt.snapshot, version.content);
     assert.equal(attempt.responses, "[]");
