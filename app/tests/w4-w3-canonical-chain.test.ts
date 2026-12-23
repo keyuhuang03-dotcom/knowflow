@@ -362,6 +362,18 @@ test("W3 confirmed mistakes are the single W4 mistake source, with owner isolati
     const patchedRow = (await patched.json()) as Json;
     assert.equal(patchedRow.revision, 2);
     assert.equal(patchedRow.userWork, "修订作答：补充定义域检查");
+    assert.equal(patchedRow.linksConfirmed, true);
+    assert.deepEqual(patchedRow.knowledgeNodeIds, [NODE_A, NODE_B]);
+    const live = await mistakeItemRoute.GET(
+      make("GET", `/api/mistakes/${lifecycleId}`, bearer(owner.token)), itemCtx,
+    );
+    assert.equal(live.status, 200);
+    const liveRow = (await live.json()) as Json;
+    assert.equal(liveRow.linksConfirmed, true);
+    assert.deepEqual(liveRow.knowledgeNodeIds, [NODE_A, NODE_B]);
+    const listedLive = ((await (await mistakes(owner)).json()) as Json[]).find(row => row.id === lifecycleId);
+    assert.equal(listedLive?.linksConfirmed, true);
+    assert.deepEqual(listedLive?.knowledgeNodeIds, [NODE_A, NODE_B]);
     const otherDelete = await mistakeItemRoute.DELETE(
       make("DELETE", `/api/mistakes/${lifecycleId}`, writeHeaders(admin)), itemCtx,
     );

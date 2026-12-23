@@ -25,10 +25,11 @@ class ConfirmedMistakeError extends Error {
 }
 const patchError = () => Response.json({ error: "请求包含无效或暂不支持的错题字段" }, { status:400 });
 const notFound = () => Response.json({ error: "错题不存在" }, { status:404 });
-function publicView(item: Saved) {
+function publicView(item: Saved, nodeIds: string[] = []) {
   return { ...item, imageUrl:null, imageUrls:null, answer:null, errorType:null, errorReason:null,
     aiAnalysis:null, relatedKnowledge:null, processingStatus:"complete", processingError:null,
-    subject:null, knowledgeNode:null, linkedNodes:[], inputVersion:0, linksConfirmed:false };
+    subject:null, knowledgeNode:null, linkedNodes:[], knowledgeNodeIds:nodeIds,
+    inputVersion:nodeIds.length ? 1 : 0, linksConfirmed:nodeIds.length > 0 };
 }
 
 async function readFields(req: Request) {
@@ -92,8 +93,7 @@ function confirmationHash(patch: Partial<Record<Field, string>>, title: string, 
 }
 
 function confirmedView(row: Saved, nodeIds: string[], replayed: boolean) {
-  return { ...publicView(row), knowledgeNodeIds: nodeIds, linksConfirmed: true, inputVersion: 1,
-    idempotencyReplay: replayed };
+  return { ...publicView(row, nodeIds), inputVersion: 1, idempotencyReplay: replayed };
 }
 
 // Append-only evidence for the unified authoritative record. The live row is
@@ -114,10 +114,18 @@ async function writeHistory(
     VALUES (${randomUUID()},${row.id},${userId},${row.revision},${event},${snapshot},CURRENT_TIMESTAMP)`;
 }
 
+// Project current canonical node links on reads, without changing the saved history
+// or manufacturing a second relationship model for the legacy response fields.
+const withNodeIds = Prisma.sql`(SELECT json_group_array(nodeId) FROM AccountMistakeNode
+  WHERE mistakeId=AccountMistake.id) AS nodeIdsJson`;
+type SavedWithLinks = Saved & { nodeIdsJson: string };
+function linkedView({nodeIdsJson, ...row}: SavedWithLinks) {
+  return publicView(row, (JSON.parse(nodeIdsJson) as string[]).sort());
+}
 export async function listOwned(_req: Request, userId: string) {
-  const rows = await prisma.$queryRaw<Saved[]>`SELECT ${fields} FROM AccountMistake
+  const rows = await prisma.$queryRaw<SavedWithLinks[]>`SELECT ${fields}, ${withNodeIds} FROM AccountMistake
     WHERE userId=${userId} AND deletedAt IS NULL ORDER BY createdAt DESC, id DESC`;
-  return Response.json(rows.map(publicView));
+  return Response.json(rows.map(linkedView));
 }
 
 export async function createOwned(req: Request, userId: string) {
@@ -196,9 +204,9 @@ export async function createOwned(req: Request, userId: string) {
 
 export async function getOwned(_req: Request, userId: string, { params }: Context) {
   const { id } = await params;
-  const [row] = await prisma.$queryRaw<Saved[]>`SELECT ${fields}
+  const [row] = await prisma.$queryRaw<SavedWithLinks[]>`SELECT ${fields}, ${withNodeIds}
     FROM AccountMistake WHERE id=${id} AND userId=${userId} AND deletedAt IS NULL`;
-  return row ? Response.json(publicView(row)) : notFound();
+  return row ? Response.json(linkedView(row)) : notFound();
 }
 
 export async function patchOwned(req: Request, userId: string, { params }: Context) {
@@ -215,10 +223,12 @@ export async function patchOwned(req: Request, userId: string, { params }: Conte
       source=coalesce(${patch.source ?? null},source), reviewStatus=coalesce(${patch.reviewStatus ?? null},reviewStatus),
       updatedAt=CURRENT_TIMESTAMP, revision=revision+1
       WHERE id=${id} AND userId=${userId} AND deletedAt IS NULL RETURNING ${fields}`;
-    await writeHistory(tx, updated, userId, "updated");
-    return updated;
+    const nodeIds = (await tx.$queryRaw<Array<{ nodeId: string }>>`
+      SELECT nodeId FROM AccountMistakeNode WHERE mistakeId=${id} ORDER BY nodeId`).map(link => link.nodeId);
+    await writeHistory(tx, updated, userId, "updated", nodeIds);
+    return publicView(updated, nodeIds);
   });
-  return row ? Response.json(publicView(row)) : notFound();
+  return row ? Response.json(row) : notFound();
 }
 
 export async function deleteOwned(_req: Request, userId: string, { params }: Context) {
