@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { withAccountAccess } from "@/lib/auth-v1";
 import { prisma } from "@/lib/prisma";
 import { readBounded } from "@/lib/request-guard";
-import { createJob, identifier, jobHistory, jobView, openAiStore, reviewJob, retryJob, validQuestions } from "@/lib/w3-ai/store.mjs";
+import { createJob, identifier, jobHistory, jobView, openAiStore, reviewJob, retryJob, validQuestions } from "@/lib/w3-ai/gateway.mjs";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ action?: string[] }> };
