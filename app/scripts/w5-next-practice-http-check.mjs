@@ -24,6 +24,13 @@ try{
     accountDb.prepare('INSERT INTO AccountSession(id,accountId,tokenHash,expiresAt) VALUES(?,?,?,?)').run(randomUUID(),accountId,createHash('sha256').update('bearer\0'+token).digest('hex'),new Date(Date.now()+3600000).toISOString());
     return {id,token};
   });
+  // Synthetic W3/W4 authority fixture: a confirmed AccountMistake linked to a stable W4 node.
+  const authorityMistakeId='w5-mistake-projection-fixture';
+  accountDb.prepare("INSERT INTO Subject(id,name) VALUES('math','数学')").run();
+  accountDb.prepare("INSERT INTO KnowledgeNode(id,subjectId,name) VALUES('math-continuity','math','连续性')").run();
+  accountDb.prepare("INSERT INTO AccountMistake(id,userId,subjectId,title,content,updatedAt) VALUES(?,?,'math',?,?,CURRENT_TIMESTAMP)").run(authorityMistakeId,accounts[0].id,'合成权威错题：连续性','求 f(x) 在 x=0 处的连续性类型。');
+  accountDb.prepare("INSERT INTO AccountMistakeNode(mistakeId,nodeId) VALUES(?, 'math-continuity')").run(authorityMistakeId);
+  accountDb.prepare("INSERT INTO AccountMistakeConfirmation(userId,actionId,requestHash,mistakeId) VALUES(?, 'w5-authority-confirm-fixture', 'synthetic-confirmed', ?)").run(accounts[0].id,authorityMistakeId);
   accountDb.close();
   const w4=new DatabaseSync(knowledge);
   w4.exec(`CREATE TABLE knowledge_system(subject_id TEXT, is_active INTEGER, current_version_id TEXT);
@@ -90,6 +97,14 @@ try{
   await call('GET',path+'sets/'+set.id,404,b);
   await call('POST',path+'sets/from-material',404,b,mapBody);
   console.log('PASS from-material mapping, list, replay/conflict, cross-account 404');
+  const mistakeBody={subjectId:'math',catalogVersion:'v1',nodeIds:[],limit:20};
+  const mistakeSet=await call('POST',path+'sets',201,a,mistakeBody);
+  assert.equal(mistakeSet.revision,1);assert.equal(mistakeSet.items.length,1);
+  assert.deepEqual(mistakeSet.items[0].source,{kind:'mistake',id:authorityMistakeId,revision:1});
+  assert.ok(mistakeSet.items[0].blocks.some(x=>x.kind==='text'&&x.value.includes('求 f(x)')));
+  assert.ok((await call('GET',path+'sets',200)).items.some(x=>x.id===mistakeSet.id));
+  assert.equal((await call('GET',path+'sets/'+mistakeSet.id,404,b)).code,'RESOURCE_NOT_FOUND');
+  console.log('PASS W3/W4 read-only authority projection creates mistake practice',mistakeSet.id);
   const start=await call('POST',path+'attempts',201,a,{setId:set.id,setRevision:1});
   assert.equal(start.status,'IN_PROGRESS');assert.equal(start.revision,1);assert.equal(start.items.length,2);
   const startedHistory=await call('GET',path+'attempts/'+start.id+'/history',200);
