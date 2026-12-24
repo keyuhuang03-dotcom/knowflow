@@ -81,13 +81,25 @@ def parse_pages(pages):
     return [q for q in questions if q["blocks"]]
 
 
-def extract(source, output):
+def extract(source, output, strict_native=False):
     with fitz.open(source) as doc:
         if not doc.is_pdf or doc.needs_pass or not 1 <= len(doc) <= 100:
             raise ValueError("unsupported PDF")
         pages = [[line for block in page.get_text("blocks", sort=True) if block[6] == 0
                   for line in block[4].splitlines()] for page in doc]
+        # Hybrid mode is deliberately conservative: every page must have
+        # useful native text and no raster/vector content that OCR may recover.
+        # Direct native mode remains available for explicit review fixtures.
+        if strict_native:
+            for page, lines in zip(doc, pages):
+                text = "".join(lines)
+                if (sum(c.isalnum() for c in text) < 12 or "\ufffd" in text
+                        or any(0xE000 <= ord(c) <= 0xF8FF for c in text)
+                        or page.get_image_info() or page.get_drawings()):
+                    raise ValueError("OCR required: ambiguous or non-text page")
         questions = parse_pages(pages)
+        if strict_native and {p for q in questions for p in q["pages"]} != set(range(1, len(doc) + 1)):
+            raise ValueError("OCR required: page not covered by question candidates")
         if not 1 <= len(questions) <= 100:
             raise ValueError("no reliable question candidates or limit exceeded")
         output.mkdir(mode=0o700)
@@ -106,5 +118,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--strict-native", action="store_true")
     args = parser.parse_args()
-    extract(args.source, args.output)
+    extract(args.source, args.output, args.strict_native)

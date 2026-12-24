@@ -338,7 +338,8 @@ function solutionDerivation(solution) {
 
 // Test callers may shorten the process deadline; the worker entry point keeps
 // the production limit. Never expose these options through HTTP or user input.
-export async function runPdfJob(db,root,python,extractor,ocrEvidence,timeoutMs = 120000) {
+/** @param {string} [nativeExtractor] */
+export async function runPdfJob(db,root,python,extractor,ocrEvidence,timeoutMs = 120000, nativeExtractor = undefined) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) {
     throw new RangeError('Invalid PDF extraction timeout');
   }
@@ -352,6 +353,7 @@ export async function runPdfJob(db,root,python,extractor,ocrEvidence,timeoutMs =
   });
   if (!claim) return false;
   const output = join(root,claim.lease);
+  const finishBy = performance.now() + timeoutMs;
   let published = false;
   let outputReserved = false;
   try {
@@ -361,14 +363,48 @@ export async function runPdfJob(db,root,python,extractor,ocrEvidence,timeoutMs =
     // Keep the existing extractor contract: it creates its own output directory.
     if (existsSync(output)) throw Error('OUTPUT_EXISTS');
     outputReserved = true;
-    const args = [extractor,input,output];
-    if (ocrEvidence && source.hash === '07eaf3710bb569881f24406dabc484dc0b1b1e6fa6dadedd8bd439df7d94b341') args.push('--ocr-text-dir',ocrEvidence);
-    // SIGTERM can be ignored by the extractor, leaving the single worker
-    // blocked indefinitely. Force termination at the process deadline.
-    await execute(python,args,{ timeout:timeoutMs,killSignal:'SIGKILL' });
-    const result = JSON.parse(readFileSync(join(output,'result.json'),'utf8'));
+    const remaining = () => Math.max(0, Math.floor(finishBy - performance.now()));
+    const stillOwned = () => db.prepare("SELECT 1 FROM PdfJob WHERE id=? AND status='RUNNING' AND lease=? AND deadline>?")
+      .get(claim.id,claim.lease,Date.now());
+    async function invoke(args, limit) {
+      if (!remaining() || !limit) throw Object.assign(Error('EXTRACTION_TIMEOUT'), { killed:true });
+      await execute(python,args,{ timeout:Math.min(limit,remaining()),killSignal:'SIGKILL' });
+      if (!remaining()) throw Object.assign(Error('EXTRACTION_TIMEOUT'), { killed:true });
+      const value = JSON.parse(readFileSync(join(output,'result.json'),'utf8'));
+      if (!Array.isArray(value?.layout?.questions) || !value.layout.questions.length ||
+          value.layout.questions.length > 100) throw Error('QUESTION_LIMIT');
+      return value;
+    }
+    let result;
+    if (nativeExtractor) {
+      try {
+        // Reserve most of the single job deadline for the established OCR path.
+        result = await invoke([nativeExtractor,input,output,'--strict-native'],
+          Math.min(15000,Math.max(1,Math.floor(timeoutMs/5))));
+        if (result.extractor !== 'native-text-v1' || !Array.isArray(result.pages) ||
+            !result.pages.length || !result.layout.questions.every(q =>
+              Array.isArray(q.pages) && q.pages.length && q.pages.every(n =>
+                Number.isInteger(n) && n > 0 && n <= result.pages.length &&
+                /^[\w-]+\.png$/.test(result.pages[n-1]?.render ?? '') &&
+                existsSync(join(output,result.pages[n-1].render))) &&
+              Array.isArray(q.blocks) && q.blocks.length &&
+              q.blocks.every(b => typeof b?.text === 'string') &&
+              Array.isArray(q.formulaRegions) && Array.isArray(q.imageCandidates) &&
+              Array.isArray(q.units))) throw Error('NATIVE_RESULT_INVALID');
+      } catch {
+        // Never publish a partial native result or mix its files with OCR.
+        result = undefined;
+        removeUncommitted(output,true);
+        if (existsSync(output)) throw Error('NATIVE_CLEANUP_FAILED');
+      }
+    }
+    if (!result) {
+      if (!stillOwned()) return true;
+      const args = [extractor,input,output];
+      if (ocrEvidence && source.hash === '07eaf3710bb569881f24406dabc484dc0b1b1e6fa6dadedd8bd439df7d94b341') args.push('--ocr-text-dir',ocrEvidence);
+      result = await invoke(args,remaining());
+    }
     const extracted = result.layout.questions;
-    if (!extracted.length || extracted.length > 100) throw Error('QUESTION_LIMIT');
     published = transaction(db,() => {
       if (!db.prepare("SELECT 1 FROM PdfJob WHERE id=? AND status='RUNNING' AND lease=? AND deadline>?")
         .get(claim.id,claim.lease,Date.now())) return false;
