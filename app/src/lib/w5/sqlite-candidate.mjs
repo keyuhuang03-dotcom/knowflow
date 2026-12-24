@@ -4,8 +4,8 @@ import { isAbsolute, resolve } from "node:path";
 
 const applicationId = 0x4b465735;
 const collections = ["sets", "setHeads", "attempts", "exports", "grades", "operations", "exportInputs", "references"];
-const schema = readFileSync(new URL("001-isolated.sql", import.meta.url), "utf8");
-const materialSchema = readFileSync(new URL("002-material-intake.sql", import.meta.url), "utf8");
+const schema = readFileSync(resolve(process.cwd(), "src/lib/w5/001-isolated.sql"), "utf8");
+const materialSchema = readFileSync(resolve(process.cwd(), "src/lib/w5/002-material-intake.sql"), "utf8");
 
 export function openPracticeDatabase(file) {
   if (!isAbsolute(file) || !file.toLowerCase().endsWith(".w5.sqlite")) {

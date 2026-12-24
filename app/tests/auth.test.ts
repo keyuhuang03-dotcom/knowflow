@@ -75,6 +75,18 @@ test("all business API and uploaded-file exports carry independent access guards
       assert.doesNotMatch(source, /if \(!request\.headers\.get\("authorization"\)\)/, p);
       continue;
     }
+    if (route === "src/app/api/v1/practice/[[...path]]/route.ts") {
+      // W5 exports must all use the same W2 account guard, never bypass it.
+      assert.match(source, /import \{ withAccountAccess \} from ['"]@\/lib\/auth-v1['"]/, p);
+      assert.match(source, /const handler = withAccountAccess<\[RouteContext\]>\(invalidSession, owned\)/, p);
+      const exportBlock = source.match(/export\s*\{([^}]+)\}/);
+      assert.ok(exportBlock, p);
+      const aliases = [...exportBlock[1].matchAll(/\b(\w+)\s+as\s+(GET|POST|PUT|PATCH|DELETE)\b/g)];
+      assert.deepEqual(aliases.map(m => m[2]).sort(), ["GET", "POST", "PUT"], p);
+      for (const alias of aliases) assert.equal(alias[1], "handler", p);
+      assert.doesNotMatch(source, /export\s+(?:async\s+function|function|const)\s+(?:GET|POST|PUT|PATCH|DELETE)\b/, p);
+      continue;
+    }
     if (route === "src/app/api/v1/knowledge/[[...path]]/route.ts") {
       // W4 共享账号守卫：所有导出方法必须指向同一个 withAccountAccess 包装的 handler。
       assert.match(source, /import \{ withAccountAccess \} from "@\/lib\/auth-v1";/, p);

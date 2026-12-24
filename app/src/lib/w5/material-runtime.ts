@@ -29,7 +29,12 @@ function openRuntime(): MaterialRuntime {
   mkdirSync(path.dirname(file), { recursive: true })
   const storage = openPracticeDatabase(file)
   try {
-    const service = (createMaterialService as any)({
+    const createService = createMaterialService as unknown as (options: {
+      db: MaterialRuntime['storage']['db'];
+      transaction: MaterialRuntime['storage']['transaction'];
+      extractor: ReturnType<typeof createArchiveReplayExtractor>;
+    }) => MaterialRuntime['service']
+    const service = createService({
       db: storage.db,
       transaction: storage.transaction,
       extractor: createArchiveReplayExtractor(),

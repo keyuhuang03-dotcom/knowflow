@@ -18,8 +18,25 @@ function fail(status: number, code: string, message = code) {
 async function readJson(request: Request, limit: number): Promise<unknown> {
   const type = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
   if (type !== 'application/json') throw new AppError(415, 'UNSUPPORTED_MEDIA_TYPE', '写请求必须使用 application/json')
-  const bytes = new Uint8Array(await request.arrayBuffer())
-  if (bytes.length > limit) throw new AppError(413, 'FILE_TOO_LARGE', '请求体超过当前接口限制')
+  const reader = request.body?.getReader()
+  if (!reader) throw new AppError(400, 'INVALID_REQUEST', '请求体为空')
+  const parts: Uint8Array[] = []
+  let length = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      length += value.length
+      if (length > limit) {
+        await reader.cancel()
+        throw new AppError(413, 'FILE_TOO_LARGE', '请求体超过当前接口限制')
+      }
+      parts.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const bytes = Buffer.concat(parts, length)
   try {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
   } catch {
@@ -119,7 +136,7 @@ export async function handleMaterialRequest(request: Request, owner: string, pat
     if (first === 'question-sets' && second && !third && method === 'GET') {
       const raw = new URL(request.url).searchParams.get('revision')
       if (raw !== null && !/^[1-9][0-9]{0,8}$/.test(raw)) throw new AppError(400, 'INVALID_REQUEST', 'revision 查询参数不合法')
-      const reply = await (service.getSet as any)(owner, second, raw === null ? null : Number(raw))
+      const reply = await (service.getSet as (owner: string, id: string, revision: number | null) => ReturnType<typeof service.getSet>)(owner, second, raw === null ? null : Number(raw))
       return dispatchBody(reply[0], reply[1])
     }
     if (first === 'question-sets' && second && !third && method === 'PUT') {

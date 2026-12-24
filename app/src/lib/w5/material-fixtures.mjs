@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { digest } from "./material-domain.mjs";
 
-const exported = JSON.parse(readFileSync(new URL("./export-fixture.json", import.meta.url), "utf8"));
+const exported = JSON.parse(readFileSync(resolve(process.cwd(), "src/lib/w5/export-fixture.json"), "utf8"));
 const basePng = Buffer.from(exported.images["synthetic-diagram"].base64, "base64");
 const EXTRA = "w5-b-t01-t02-synthetic-only:";
 const raw = {

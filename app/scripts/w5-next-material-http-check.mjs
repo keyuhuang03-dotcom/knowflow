@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import {mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {setTimeout as delay} from 'node:timers/promises';
+import {createServer} from 'node:net';
+import {pathToFileURL} from 'node:url';
+const {syntheticMaterialImage:fixture}=await import(pathToFileURL(resolve('src/lib/w5/material-fixtures.mjs')).href);
+const dir=mkdtempSync(join(tmpdir(),'w5-next-tcp-'));let server,db;let requests=0;
+try{
+ const auth=join(dir,'auth.sqlite'),material=join(dir,'material.w5.sqlite');
+ const accountDb=new DatabaseSync(auth);
+ for(const d of readdirSync('prisma/migrations',{withFileTypes:true}).filter(d=>d.isDirectory()).sort((a,b)=>a.name.localeCompare(b.name)))accountDb.exec(readFileSync(join('prisma/migrations',d.name,'migration.sql'),'utf8'));
+ const accounts=['w5-a','w5-b'].map(name=>{const id=randomUUID(),accountId=randomUUID(),token=randomBytes(32).toString('base64url');accountDb.prepare('INSERT INTO User(id,name,examDate) VALUES(?,?,CURRENT_TIMESTAMP)').run(id,name);
+ accountDb.prepare('INSERT INTO Account(id,userId,loginName,passwordHash) VALUES(?,?,?,?)').run(accountId,id,name,'synthetic');
+ accountDb.prepare('INSERT INTO AccountSession(id,accountId,tokenHash,expiresAt) VALUES(?,?,?,?)').run(randomUUID(),accountId,createHash('sha256').update('bearer\0'+token).digest('hex'),new Date(Date.now()+3600000).toISOString());return {id,token};});
+ accountDb.close();
+ const socket=createServer();await new Promise((ok,bad)=>socket.listen(0,'127.0.0.1',ok).once('error',bad));const port=socket.address().port;await new Promise(ok=>socket.close(ok));
+ mkdirSync(join(dir,'w2'));
+ const env=Object.fromEntries(Object.entries(process.env).filter(([n])=>/^(path|home|tmp|temp|systemroot|windir)$/i.test(n)));
+ Object.assign(env,{DATABASE_URL:'file:'+auth,W2_AUTH_PROFILE:'integration',W2_PRIVATE_ATTACHMENT_ROOT:join(dir,'w2'),W3_PDF_PRIVATE_ROOT:join(dir,'pdf'),W4_KNOWLEDGE_DB_PATH:join(dir,'knowledge.sqlite'),W5_MATERIAL_DB_PATH:material,DEEPSEEK_API_KEY:'',MISTAKE_AI_API_KEY:'',NEXT_TELEMETRY_DISABLED:'1',HOSTNAME:'127.0.0.1',PORT:String(port)});
+ server=spawn(process.execPath,['scripts/start-web.mjs'],{env,stdio:'inherit'});
+ const base='http://127.0.0.1:'+port+'/api/v1/', [a,b]=accounts;
+ async function call(method,path,status,who=a,body,key=randomUUID(),expected=who?.id){
+ const h={};if(who)h.Authorization='Bearer '+who.token;if(expected)h['X-Expected-User-Id']=expected;if(method!=='GET'){h['Idempotency-Key']=key;}if(body!==undefined)h['Content-Type']='application/json';
+ const res=await fetch(base+path,{method,headers:h,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});requests++;const type=res.headers.get('content-type')||'';const v=type.includes('json')?await res.json():Buffer.from(await res.arrayBuffer());
+ assert.equal(res.status,status,method+' '+path+' '+JSON.stringify(v).slice(0,500));if(path.startsWith('practice/'))assert.equal(res.headers.get('cache-control'),'private, no-store');return status>=400?v.error:(type.includes('json')?v.data:v);
+ }
+ for(let i=0;;i++){assert.ok(i<120&&server.exitCode===null);try{await fetch(base+'auth/session',{signal:AbortSignal.timeout(2000)});break;}catch{await delay(250);}}
+ assert.equal((await call('GET','auth/session',200)).user.id,a.id);
+ for(const verb of ['GET','POST','PUT'])assert.equal((await call(verb,'practice/material-images'+(verb==='GET'?'/not-found':''),401,null,verb==='GET'?undefined:{})).code,'SESSION_INVALID');
+ assert.equal(existsSync(material),false,'unauthenticated traffic must not create material DB');
+ assert.equal((await call('POST','practice/material-images',401,a,{},randomUUID(),b.id)).code,'SESSION_INVALID');
+ assert.equal(existsSync(material),false);
+ assert.deepEqual((await call('GET','pdf-sets',200)).items,[]);
+ assert.equal((await call('GET','pdf-sets',401,null)).code,'SESSION_INVALID');
+ console.log('PASS W2 identity, 3 unauthorized verbs, wrong owner write, W3 PDF list');
+ const before=createHash('sha256').update(readFileSync(auth)).digest('hex');
+ const path='practice/';
+ async function upload(variant,who=a,key=randomUUID()){
+ const f=fixture(variant),body={fileName:f.fileName,mimeType:f.mimeType,contentBase64:f.contentBase64};
+ let value=await call('POST',path+'material-images',201,who,body,key);
+ assert.deepEqual(await call('POST',path+'material-images',201,who,body,key),value);
+ assert.equal(value.sha256,f.sha256);return value;
+ }
+ async function waitJob(id,expected){for(let i=0;i<100;i++){const j=await call('GET',path+'material-jobs/'+id,200);if(!['QUEUED','PROCESSING'].includes(j.status)){assert.equal(j.status,expected,JSON.stringify(j.failure));return j;}await delay(150);}assert.fail('worker timeout');}
+ const image=await upload('partial');
+ assert.deepEqual(await call('GET',path+'material-images/'+image.id+'/content',200),fixture('partial').bytes);
+ await call('GET',path+'material-images/'+image.id+'/content',404,b);
+ assert.equal((await call('POST',path+'material-jobs',400,a,{attachmentId:image.id,mode:'LIVE_AI'})).code,'LIVE_AI_NOT_ENABLED');
+ await call('POST',path+'material-jobs',404,b,{attachmentId:image.id,mode:'ARCHIVE_REPLAY'});
+ const queued=await call('POST',path+'material-jobs',202,a,{attachmentId:image.id,mode:'ARCHIVE_REPLAY'});
+ const job=await waitJob(queued.id,'PARTIAL');assert.equal(job.questions.length,3);assert.equal(job.recognition.liveAiUsed,false);
+ await call('GET',path+'material-jobs/'+job.id,404,b);
+ const q=job.questions.find(q=>q.status==='INCOMPLETE'),complete=job.questions.find(q=>q.status==='COMPLETE');
+ assert.equal((await call('POST',path+'question-sets',409,a,{title:'synthetic required blocked',jobId:job.id,expectedJobRevision:job.revision,questionIds:[q.id]})).code,'INCOMPLETE_REQUIRED_FIGURES');
+ const supplement=await upload('ready'),foreign=await upload('ready',b);
+ const fig=q.content.figures.find(f=>f.role==='REQUIRED');
+ const supplementPath=path+'material-jobs/'+job.id+'/questions/'+q.id+'/figures/'+fig.id+'/supplement';
+ await call('POST',supplementPath,404,a,{expectedRevision:q.revision,attachmentId:foreign.id});
+ const fixed=await call('POST',supplementPath,200,a,{expectedRevision:q.revision,attachmentId:supplement.id});assert.equal(fixed.status,'COMPLETE');
+ const editPath=path+'material-jobs/'+job.id+'/questions/'+complete.id;
+ const edit={expectedRevision:complete.revision,stem:[{kind:'text',value:'Reviewed fixture'}],options:complete.content.options,answer:complete.content.answer,analysis:'Reviewed',figureRoles:complete.content.figures.map(x=>({id:x.id,role:x.role}))};
+ await call('PUT',editPath,200,a,edit);assert.equal((await call('PUT',editPath,409,a,edit)).code,'REVISION_CONFLICT');
+ const current=await call('GET',path+'material-jobs/'+job.id,200);
+ const key=randomUUID(),body={title:'W5 reviewed',jobId:job.id,expectedJobRevision:current.revision,questionIds:[complete.id,q.id]};
+ const set=await call('POST',path+'question-sets',201,a,body,key);assert.deepEqual(await call('POST',path+'question-sets',201,a,body,key),set);
+ assert.equal((await call('POST',path+'question-sets',409,a,{...body,title:'changed'},key)).code,'IDEMPOTENCY_CONFLICT');
+ const setPath=path+'question-sets/'+set.id;
+ assert.deepEqual(await call('GET',setPath,200),set);await call('GET',setPath,404,b);
+ const update={expectedRevision:1,title:'W5 v2',questionIds:[q.id]};
+ const v2=await call('PUT',setPath,200,a,update);assert.equal(v2.revision,2);assert.deepEqual(await call('GET',setPath+'?revision=1',200),set);
+ console.log('PASS private original, archive worker, missing figure block/supplement, manual CAS, formal set/replay, immutable v1, cross-owner');
+ const retryImage=await upload('retryOnce'),retryQueued=await call('POST',path+'material-jobs',202,a,{attachmentId:retryImage.id,mode:'ARCHIVE_REPLAY'});
+ const failed=await waitJob(retryQueued.id,'FAILED');assert.equal(failed.failure.code,'ARCHIVE_TIMEOUT');
+ const rk=randomUUID(),rb={expectedRevision:failed.revision};
+ const retry=await call('POST',path+'material-jobs/'+failed.id+'/retry',202,a,rb,rk);
+ assert.deepEqual(await call('POST',path+'material-jobs/'+failed.id+'/retry',202,a,rb,rk),retry);assert.equal(retry.id,failed.id);
+ const ready=await waitJob(failed.id,'READY');assert.deepEqual(ready.attempts.map(x=>x.status),['FAILED','SUCCEEDED']);
+ console.log('PASS failure/retry with same job and key');
+ db=new DatabaseSync(material,{readOnly:true});
+ assert.equal(db.prepare('PRAGMA application_id').get().application_id,0x4b465735);assert.equal(db.prepare('PRAGMA user_version').get().user_version,2);
+ assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+ assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);assert.ok(statSync(material).ino!==statSync(auth).ino);
+ assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('User','AccountMistake','knowledge_system')").get().n,0);
+ const after=createHash('sha256').update(readFileSync(auth)).digest('hex');assert.equal(after,before,'auth database bytes unchanged by W5');
+ console.log('PASS isolated W5 schema v2, SQLite integrity/foreign keys, W2 auth database unchanged');
+ console.log('W5_NEXT_HTTP_PASS requests='+requests);
+}finally{db?.close();if(server&&server.exitCode===null&&server.signalCode===null){server.kill();await new Promise(r=>server.once('exit',r));}rmSync(dir,{recursive:true,force:true});}
