@@ -1,0 +1,118 @@
+import { writeFileSync } from "node:fs";
+const text = { type: "string", minLength: 1 };
+const rev = { type: "integer", minimum: 1 };
+const enumeration = (...values) => ({ type: "string", enum: values });
+const ref = name => ({ $ref: "#/components/schemas/" + name });
+const list = (items, minItems = 0) => ({ type: "array", items, minItems });
+const record = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
+const schemas = {
+  Error: record({ error: record({ code: enumeration("INVALID_REQUEST", "SESSION_INVALID", "RESOURCE_NOT_FOUND", "NO_ELIGIBLE_QUESTIONS", "ASSET_RULES_UNAVAILABLE", "REVISION_CONFLICT", "IDEMPOTENCY_CONFLICT", "INVALID_STATE", "EXPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "FILE_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE", "LIVE_AI_NOT_ENABLED", "INCOMPLETE_REQUIRED_FIGURES"), message: text, requestId: text }) }),
+  Block: record({ kind: enumeration("text", "latex", "image"), value: text }),
+  AssetRef: record({ kind: enumeration("mistake", "question-set", "understanding", "note"), id: text, revision: rev }),
+  Selection: record({ subjectId: text, catalogVersion: text, nodeIds: list(text), limit: { type: "integer", minimum: 1, maximum: 50 } }),
+  Item: record({ id: text, blocks: list(ref("Block"), 1), source: ref("AssetRef"), referenceRevision: rev }),
+  Set: record({ id: text, revision: rev, title: text, items: list(ref("Item"), 1) }),
+  Attempt: record({ id: text, revision: rev, status: enumeration("IN_PROGRESS", "SUBMITTED"), setId: text, setRevision: rev, items: list(ref("Item"), 1), answers: list(ref("Answer")) }),
+  Start: record({ setId: text, setRevision: rev }),
+  EditSet: record({ expectedRevision: rev, title: text, itemIds: list(text, 1) }),
+  Answer: record({ itemId: text, text: { type: "string", maxLength: 12000 }, attachmentIds: list(text) }),
+  Save: record({ expectedRevision: rev, answers: list(ref("Answer")) }),
+  Transition: record({ expectedRevision: rev }),
+  Judgment: record({ expectedRevision: { type: "integer", minimum: 0 }, itemId: text, outcome: enumeration("CORRECT", "INCORRECT", "UNDETERMINED"), rationale: text, referenceRevision: rev }),
+  Grade: record({ id: text, attemptId: text, submissionRevision: rev, revision: rev, answer: ref("Answer"), referenceRevision: rev, outcome: enumeration("CORRECT", "INCORRECT", "UNDETERMINED"), rationale: text }),
+  Export: record({ title: text, scope: ref("Selection"), sections: list(enumeration("definition", "formula", "understanding", "note", "mistake", "cause", "answer"), 1), layout: enumeration("FOLLOW_QUESTION", "AT_END"), setId: text, setRevision: rev, attemptId: text }, ["title", "scope", "sections", "layout"]),
+  Preview: record({ title: text, layout: enumeration("FOLLOW_QUESTION", "AT_END"), items: list(ref("Item"), 1), references: list(ref("Reference")) }),
+  RefEdit: record({ itemId: text, expectedRevision: rev, text }),
+  Reference: record({ itemId: text, revision: rev, text }),
+  History: record({ attempt: ref("Attempt"), grades: list(ref("Grade")), references: list(ref("Reference")) }),
+  ExportJob: record({ id: text, status: enumeration("QUEUED", "RUNNING", "READY", "FAILED"), layout: enumeration("FOLLOW_QUESTION", "AT_END"), pageFormat: enumeration("A4_PORTRAIT"), revision: rev }, ["id", "status", "layout", "pageFormat"]),
+};
+const endpoints = [
+  ["/sets", "post", "composePracticeSet", "Selection", "Set", 201],
+  ["/sets/{id}", "get", "getPracticeSet", null, "Set", 200],
+  ["/sets/{id}", "put", "revisePracticeSet", "EditSet", "Set", 200],
+  ["/attempts", "post", "startPracticeAttempt", "Start", "Attempt", 201],
+  ["/attempts/{id}", "get", "getPracticeAttempt", null, "Attempt", 200],
+  ["/attempts/{id}/answers", "put", "savePracticeAnswers", "Save", "Attempt", 200],
+  ["/attempts/{id}/submission", "post", "submitPracticeAttempt", "Transition", "Attempt", 200],
+  ["/attempts/{id}/judgments", "post", "recordManualJudgment", "Judgment", "Grade", 201],
+  ["/attempts/{id}/history", "get", "getAttemptHistory", null, "History", 200],
+  ["/attempts/{id}/references", "post", "reviseReference", "RefEdit", "Reference", 201],
+  ["/export-preview", "post", "previewA4Export", "Export", "Preview", 200],
+  ["/exports", "post", "requestA4Export", "Export", "ExportJob", 202],
+  ["/exports/{id}", "get", "getA4Export", null, "ExportJob", 200],
+  ["/exports/{id}/retry", "post", "retryA4Export", "Transition", "ExportJob", 202],
+  ["/exports/{id}/content", "get", "downloadA4Export", null, "PDF", 200],
+];
+const media = schema => ({ "application/json": { schema } });
+const paths = {};
+for (const [path, method, operationId, input, output, status] of endpoints) {
+  const parameters = path.includes("{id}") ? [{ name: "id", in: "path", required: true, schema: text }] : [];
+  if (input) parameters.push({ name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", format: "uuid" } });
+  const responses = Object.fromEntries([400, 401, 404, 409, 503].map(code => [code, { description: "Candidate error", content: media(ref("Error")) }]));
+  responses[status] = { description: "Success", content: output === "PDF"
+    ? { "application/pdf": { schema: { type: "string", format: "binary" } } }
+    : media(record({ data: ref(output) })) };
+  (paths["/api/v1/practice" + path] ??= {})[method] = { operationId, parameters, responses,
+    ...(input ? { requestBody: { required: true, content: media(ref(input)) } } : {}) };
+}
+// W5-B.T01/T02 material intake and formal question sets (same owner scope and /api/v1/practice prefix).
+const nullable = schema => ({ anyOf: [schema, { type: "null" }] });
+const nonNegative = { type: "integer", minimum: 0 };
+const materialSchemas = {
+  MaterialImage: record({ id: text, fileName: text, mimeType: enumeration("image/png", "image/jpeg", "image/webp"), byteSize: rev, sha256: text, createdAt: text }),
+  UploadMaterialImage: record({ fileName: text, mimeType: enumeration("image/png", "image/jpeg", "image/webp"), contentBase64: { type: "string", minLength: 1, maxLength: 27962036 } }),
+  CreateMaterialJob: record({ attachmentId: text, mode: enumeration("ARCHIVE_REPLAY") }),
+  MaterialBlock: record({ kind: enumeration("text", "latex"), value: text }),
+  MaterialOption: record({ label: text, text: text }),
+  MaterialAnswer: record({ status: enumeration("PRESENT", "MISSING", "UNMATCHED"), text: { type: "string", maxLength: 20000 } }),
+  MaterialFigure: record({ id: text, role: enumeration("REQUIRED", "OPTIONAL"), status: enumeration("PRESENT", "MISSING"), caption: { type: "string", maxLength: 500 }, attachmentId: text }, ["id", "role", "status", "caption"]),
+  MaterialQuestionContent: record({ stem: list(ref("MaterialBlock"), 1), options: list(ref("MaterialOption")), answer: ref("MaterialAnswer"), analysis: { type: "string", maxLength: 20000 }, figures: list(ref("MaterialFigure")) }),
+  MaterialQuestionSource: record({ kind: enumeration("material-image"), jobId: text, attachmentId: text, sourceKey: text, page: { type: "integer", minimum: 1 }, revision: rev }),
+  MaterialQuestion: record({ id: text, revision: rev, status: enumeration("COMPLETE", "INCOMPLETE"), reasonCodes: list(enumeration("REQUIRED_FIGURE_MISSING")), missingRequiredFigureIds: list(text), optionalMissingFigureIds: list(text), content: ref("MaterialQuestionContent"), source: ref("MaterialQuestionSource"), createdAt: text }),
+  MaterialAttempt: record({ attemptNo: rev, status: enumeration("PROCESSING", "SUCCEEDED", "FAILED", "LEASE_EXPIRED"), startedAt: text, finishedAt: nullable(text), failureCode: nullable(text), leaseExpiresAt: text }, ["attemptNo", "status", "startedAt", "finishedAt", "failureCode"]),
+  MaterialJobSource: record({ attachmentId: text, fileName: text, mimeType: enumeration("image/png", "image/jpeg", "image/webp"), byteSize: rev, sha256: text }),
+  MaterialJobFailure: record({ code: text, retryable: { type: "boolean" }, message: text }),
+  MaterialArchive: record({ archiveId: text, archiveVersion: text }),
+  MaterialRecognition: record({ mode: enumeration("ARCHIVE_REPLAY"), liveAiUsed: { type: "boolean", enum: [false] }, archive: nullable(ref("MaterialArchive")) }),
+  MaterialCounts: record({ activeQuestions: nonNegative, completeQuestions: nonNegative, incompleteQuestions: nonNegative, missingAnswerQuestions: nonNegative }),
+  MaterialJob: record({ id: text, revision: rev, status: enumeration("QUEUED", "PROCESSING", "PARTIAL", "READY", "FAILED", "ABANDONED"), mode: enumeration("ARCHIVE_REPLAY"), recognition: ref("MaterialRecognition"), source: ref("MaterialJobSource"), failure: nullable(ref("MaterialJobFailure")), notices: list(text), questions: list(ref("MaterialQuestion")), counts: ref("MaterialCounts"), attempts: list(ref("MaterialAttempt")), createdAt: text, updatedAt: text }),
+  CorrectMaterialQuestion: record({ expectedRevision: rev, stem: list(ref("MaterialBlock"), 1), options: list(ref("MaterialOption")), answer: ref("MaterialAnswer"), analysis: { type: "string", maxLength: 20000 }, figureRoles: list(record({ id: text, role: enumeration("REQUIRED", "OPTIONAL") })) }),
+  SupplementMaterialFigure: record({ expectedRevision: rev, attachmentId: text }),
+  CreateFormalQuestionSet: record({ title: text, jobId: text, expectedJobRevision: rev, questionIds: { ...list(text, 1), maxItems: 100, uniqueItems: true } }),
+  UpdateFormalQuestionSet: record({ expectedRevision: rev, title: text, questionIds: { ...list(text, 1), maxItems: 100, uniqueItems: true } }),
+  FormalQuestionSet: record({ id: text, revision: rev, status: enumeration("CONFIRMED"), title: text, source: record({ kind: enumeration("material-intake"), jobId: text, jobRevision: rev }), items: list(ref("MaterialQuestion"), 1), createdAt: text }),
+};
+
+const materialEndpoints = [
+  ["/material-images", "post", "uploadMaterialImage", "UploadMaterialImage", "MaterialImage", 201, [400, 401, 413, 415, 503]],
+  ["/material-images/{imageId}", "get", "getMaterialImage", null, "MaterialImage", 200, [400, 401, 404, 503]],
+  ["/material-images/{imageId}/content", "get", "getMaterialImageContent", null, "IMAGE", 200, [400, 401, 404, 503]],
+  ["/material-jobs", "post", "createMaterialJob", "CreateMaterialJob", "MaterialJob", 202, [400, 401, 404, 409, 503]],
+  ["/material-jobs/{jobId}", "get", "getMaterialJob", null, "MaterialJob", 200, [400, 401, 404, 503]],
+  ["/material-jobs/{jobId}/retry", "post", "retryMaterialJob", "ReviseMaterialJob", "MaterialJob", 202, [400, 401, 404, 409, 503]],
+  ["/material-jobs/{jobId}/abandon", "post", "abandonMaterialJob", "ReviseMaterialJob", "MaterialJob", 200, [400, 401, 404, 409, 503]],
+  ["/material-jobs/{jobId}/questions/{questionId}", "put", "correctMaterialQuestion", "CorrectMaterialQuestion", "MaterialQuestion", 200, [400, 401, 404, 409, 503]],
+  ["/material-jobs/{jobId}/questions/{questionId}/figures/{figureId}/supplement", "post", "supplementMaterialFigure", "SupplementMaterialFigure", "MaterialQuestion", 200, [400, 401, 404, 409, 503]],
+  ["/question-sets", "post", "saveFormalQuestionSet", "CreateFormalQuestionSet", "FormalQuestionSet", 201, [400, 401, 404, 409, 503]],
+  ["/question-sets/{setId}", "get", "getFormalQuestionSet", null, "FormalQuestionSet", 200, [400, 401, 404, 503]],
+  ["/question-sets/{setId}", "put", "reviseFormalQuestionSet", "UpdateFormalQuestionSet", "FormalQuestionSet", 200, [400, 401, 404, 409, 503]],
+];
+for (const [path, method, operationId, input, output, status, errorCodes] of materialEndpoints) {
+  const parameters = [...path.matchAll(/\{([^}]+)\}/g)].map(match => ({ name: match[1], in: "path", required: true, schema: text }));
+  if (path === "/question-sets/{setId}" && method === "get") parameters.push({ name: "revision", in: "query", required: false, schema: rev });
+  if (input) parameters.push({ name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", format: "uuid" } });
+  const responses = Object.fromEntries(errorCodes.map(code => [code, { description: "Candidate error", content: media(ref("Error")) }]));
+  responses[status] = { description: "Success", content: output === "IMAGE"
+    ? Object.fromEntries(["image/png", "image/jpeg", "image/webp"].map(type => [type, { schema: { type: "string", format: "binary" } }]))
+    : media(record({ data: ref(output) })) };
+  (paths["/api/v1/practice" + path] ??= {})[method] = { operationId, tags: ["material-intake"], parameters, responses,
+    ...(input ? { requestBody: { required: true, content: media(ref(input)) } } : {}) };
+}
+// Request schema name matches the DTO while retaining the already generated CAS shape.
+materialSchemas.ReviseMaterialJob = schemas.Transition;
+
+writeFileSync(new URL("openapi.json", import.meta.url), JSON.stringify({
+  openapi: "3.1.0", info: { title: "KnowFlow W5 shared practice and material intake", version: "0.3.0-candidate" },
+  security: [{ bearer: [] }], paths, components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } }, schemas: { ...schemas, ...materialSchemas } },
+}, null, 2) + "\n");
