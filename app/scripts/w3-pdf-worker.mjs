@@ -1,0 +1,23 @@
+import { isAbsolute } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pdfStore, runPdfJob } from '../src/lib/w3/pdf-product.mjs';
+
+const { W3_PDF_PRIVATE_ROOT: root, W3_PDF_PYTHON: python, W3_PDF_EXTRACTOR: extractor,
+  W3_PDF_OCR_EVIDENCE: ocrEvidence, W3_PDF_NATIVE_EXTRACTOR: nativeExtractor } = process.env;
+if (![root, python, extractor].every(value => value && isAbsolute(value))) {
+  throw new Error('Configure absolute PDF storage, Python and extractor paths');
+}
+if (nativeExtractor && (!isAbsolute(nativeExtractor) || nativeExtractor === extractor)) {
+  throw new Error('Configure a distinct absolute native extractor path');
+}
+const db = pdfStore(root);
+let stopping = false;
+for (const signal of ['SIGINT','SIGTERM']) process.on(signal, () => { stopping = true; });
+console.log('W3 PDF worker ready');
+try {
+  while (!stopping) {
+    if (!await runPdfJob(db,root,python,extractor,ocrEvidence,120000,nativeExtractor)) await delay(250);
+  }
+} finally {
+  db.close();
+}
