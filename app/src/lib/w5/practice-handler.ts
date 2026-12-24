@@ -1,0 +1,463 @@
+import { randomUUID } from 'node:crypto'
+import openapi from './practice-openapi.json'
+
+type JsonSchema = {
+  $ref?: string
+  type?: string
+  enum?: unknown[]
+  minLength?: number
+  maxLength?: number
+  minimum?: number
+  maximum?: number
+  minItems?: number
+  required?: string[]
+  properties?: Record<string, JsonSchema>
+  items?: JsonSchema
+}
+type Operation = {
+  operationId: string
+  requestBody?: { content: { 'application/json': { schema: JsonSchema } } }
+}
+type PracticeSpec = {
+  paths: Record<string, Record<string, Operation>>
+  components: { schemas: Record<string, JsonSchema> }
+}
+
+const spec = openapi as unknown as PracticeSpec
+const PRACTICE_OPERATIONS = new Set([
+  'listPracticeSets', 'composePracticeSet', 'getPracticeSet', 'revisePracticeSet', 'startPracticeAttempt',
+  'getPracticeAttempt', 'savePracticeAnswers', 'submitPracticeAttempt', 'recordManualJudgment',
+  'getAttemptHistory', 'reviseReference', 'previewA4Export', 'requestA4Export',
+  'getA4Export', 'retryA4Export', 'downloadA4Export', 'composePracticeSetFromMaterial',
+])
+const routes = Object.entries(spec.paths).flatMap(([path, methods]) =>
+  Object.entries(methods)
+    .filter(([, operation]) => PRACTICE_OPERATIONS.has(operation.operationId))
+    .map(([method, operation]) => ({
+      method: method.toUpperCase(),
+      operation,
+      pattern: new RegExp('^' + path.replace('{id}', '([\\w-]+)') + '$'),
+    })))
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value as Record<string, unknown>).sort()
+      .map(key => [key, canonical((value as Record<string, unknown>)[key])]))
+  }
+  return value
+}
+
+function valid(value: unknown, schema: JsonSchema): boolean {
+  if (schema.$ref) return valid(value, spec.components.schemas[schema.$ref.split('/').at(-1) as string])
+  if (schema.enum) return schema.enum.includes(value)
+  if (schema.type === 'string') {
+    return typeof value === 'string' && value.length >= (schema.minLength ?? 0) &&
+      value.length <= (schema.maxLength ?? Infinity)
+  }
+  if (schema.type === 'integer') {
+    return Number.isSafeInteger(value) && (value as number) >= (schema.minimum ?? -Infinity) &&
+      (value as number) <= (schema.maximum ?? Infinity)
+  }
+  if (schema.type === 'boolean') return typeof value === 'boolean'
+  if (schema.type === 'array') {
+    return Array.isArray(value) && value.length >= (schema.minItems ?? 0) &&
+      value.every(item => valid(item, schema.items as JsonSchema))
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return (schema.required ?? []).every(key => Object.hasOwn(record, key)) &&
+    Object.keys(record).every(key => Object.hasOwn(schema.properties ?? {}, key) &&
+      valid(record[key], (schema.properties as Record<string, JsonSchema>)[key]))
+}
+
+type Block = { kind: 'text' | 'latex' | 'image'; value: string }
+type AssetRef = { kind: string; id: string; revision: number }
+type Item = { id: string; blocks: Block[]; source: AssetRef; referenceRevision: number }
+type PracticeSet = { id: string; revision: number; title: string; items: Item[] }
+type Answer = { itemId: string; text: string; attachmentIds: string[] }
+type Attempt = {
+  id: string; revision: number; status: 'IN_PROGRESS' | 'SUBMITTED'
+  setId: string; setRevision: number; items: Item[]; answers: Answer[]
+}
+type Reference = { itemId: string; revision: number; text: string }
+type Grade = {
+  id: string; attemptId: string; submissionRevision: number; revision: number
+  answer: Answer; referenceRevision: number; outcome: string; rationale: string
+}
+type ExportJob = {
+  id: string; status: 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED'
+  layout: string; pageFormat: string; revision?: number
+}
+type PracticeInput = {
+  subjectId?: string
+  catalogVersion?: string
+  nodeIds?: string[]
+  limit?: number
+  expectedRevision?: number
+  title?: string
+  itemIds?: string[]
+  setId?: string
+  setRevision?: number
+  answers?: Answer[]
+  itemId?: string
+  outcome?: string
+  rationale?: string
+  referenceRevision?: number
+  text?: string
+  layout?: string
+  sections?: string[]
+  scope?: PracticeInput
+  attemptId?: string
+  materialSetId?: string
+  materialSetRevision?: number
+}
+type Store = { get(key: string): unknown; set(key: string, value: unknown): void }
+type PracticeStores = Record<
+  'sets' | 'setHeads' | 'attempts' | 'exports' | 'grades' | 'operations' | 'exportInputs' | 'references',
+  Store
+>
+type Reply = [number, unknown]
+
+const failure = (status: number, code: string): Reply =>
+  [status, { error: { code, message: code, requestId: randomUUID() } }]
+const success = (status: number, data: unknown): Reply => [status, { data }]
+const missing = (): Reply => failure(404, 'RESOURCE_NOT_FOUND')
+const invalid = (): Reply => failure(400, 'INVALID_REQUEST')
+
+export type PracticeHandlerDependencies = {
+  stores: PracticeStores
+  select: (owner: string, input: PracticeInput) => Item[] | null
+  listPracticeSets?: (owner: string) => PracticeSet[]
+  loadMaterialSet?: (owner: string, materialSetId: string, revision: number) => MaterialPracticeSnapshot | null
+  resolveAttachment?: (owner: string, id: string) => unknown
+  transaction?: <T>(work: () => T) => T
+  download?: (owner: string, id: string) => Buffer | undefined | null
+  afterCreateExport?: () => void
+}
+
+type MaterialQuestionLike = {
+  id: string
+  status: string
+  content?: {
+    stem?: { kind: 'text' | 'latex'; value: string }[]
+    options?: { label: string; text: string }[]
+    answer?: { status?: string; text?: string }
+    figures?: { id: string; role?: string; status?: string; attachmentId?: string; caption?: string }[]
+  }
+}
+export type MaterialPracticeSnapshot = {
+  id: string
+  revision: number
+  title: string
+  items: MaterialQuestionLike[]
+}
+
+/**
+ * Web Request/Response adapter for the PR #14 practice contract. The service
+ * and storage are the same SQLite candidate snapshot; the W2 account guard
+ * supplies the owner and this file never reads an identity from the body.
+ */
+export function createPracticeHandler({
+  stores, select, listPracticeSets = () => [], loadMaterialSet, resolveAttachment = () => false,
+  transaction = work => work(), download, afterCreateExport,
+}: PracticeHandlerDependencies) {
+  const { sets, setHeads, attempts, exports, grades, operations, exportInputs, references } = stores
+  const scope = (owner: string, id: string) => JSON.stringify([owner, id])
+  const getSet = (owner: string, id: string, revision: number) =>
+    sets.get(scope(owner, id + ':' + revision)) as PracticeSet | undefined
+  const putSet = (owner: string, set: PracticeSet) => {
+    sets.set(scope(owner, set.id + ':' + set.revision), set)
+    setHeads.set(scope(owner, set.id), set.revision)
+  }
+  const send = (reply: Reply) => Response.json(reply[1], {
+    status: reply[0],
+    headers: { 'Cache-Control': 'private, no-store' },
+  })
+
+  return async (request: Request, owner: string): Promise<Response> => {
+    const url = new URL(request.url)
+    const route = routes.find(x => x.method === request.method && x.pattern.test(url.pathname))
+    if (!route) return send(missing())
+    const id = route.pattern.exec(url.pathname)?.[1] ?? ''
+    const op = route.operation.operationId
+    let input: PracticeInput = {}
+    let key: string | undefined
+    let fingerprint: string | undefined
+    if (route.operation.requestBody) {
+      const keyHeader = request.headers.get('idempotency-key')
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(keyHeader ?? '')) return send(invalid())
+      let raw: unknown
+      try {
+        const bytes = Buffer.from(await request.arrayBuffer())
+        if (bytes.byteLength > 65536) return send(invalid())
+        raw = JSON.parse(bytes.toString('utf8'))
+      } catch {
+        return send(invalid())
+      }
+      if (!valid(raw, route.operation.requestBody.content['application/json'].schema)) return send(invalid())
+      input = raw as PracticeInput
+      key = scope(owner, (keyHeader as string).toLowerCase())
+      fingerprint = JSON.stringify([op, id, canonical(input)])
+    }
+    try {
+      let createdExport = false
+      const response = transaction((): Reply => {
+        const existing = key ? operations.get(key) as { fingerprint?: string; reply?: Reply } | undefined : undefined
+        if (existing) {
+          return existing.fingerprint === fingerprint ? existing.reply as Reply : failure(409, 'IDEMPOTENCY_CONFLICT')
+        }
+        const set = getSet(owner, id, setHeads.get(scope(owner, id)) as number)
+        const attempt = attempts.get(scope(owner, id)) as Attempt | undefined
+        const exportJob = exports.get(scope(owner, id)) as ExportJob | undefined
+        let reply: Reply
+        switch (op) {
+          case 'listPracticeSets':
+            reply = success(200, { items: listPracticeSets(owner) })
+            break
+          case 'composePracticeSet': {
+            const items = select(owner, input)
+            if (!items) { reply = failure(503, 'ASSET_RULES_UNAVAILABLE'); break }
+            if (!items.length) { reply = failure(409, 'NO_ELIGIBLE_QUESTIONS'); break }
+            const created: PracticeSet = { id: randomUUID(), revision: 1, title: '合成练习', items }
+            putSet(owner, created)
+            reply = success(201, created)
+            break
+          }
+          case 'composePracticeSetFromMaterial': {
+            if (!loadMaterialSet || !/^[a-z0-9-]{1,64}$/i.test(input.materialSetId ?? '')) { reply = invalid(); break }
+            const material = loadMaterialSet(owner, input.materialSetId as string, input.materialSetRevision as number)
+            if (!material) { reply = missing(); break }
+            if (!Array.isArray(material.items) || !material.items.length) { reply = failure(409, 'NO_ELIGIBLE_QUESTIONS'); break }
+            const mappedItems: Item[] = []
+            const referenceSeeds: { itemId: string; text: string }[] = []
+            const seen = new Set<string>()
+            let blocked: Reply | undefined
+            for (const question of material.items) {
+              if (!question || typeof question.id !== 'string' || !question.id || seen.has(question.id)) {
+                blocked = failure(409, 'INVALID_STATE'); break
+              }
+              seen.add(question.id)
+              if (question.status !== 'COMPLETE' || !question.content) { blocked = failure(409, 'INCOMPLETE_REQUIRED_FIGURES'); break }
+              const content = question.content
+              const stem = Array.isArray(content.stem) ? content.stem : []
+              const options = Array.isArray(content.options) ? content.options : []
+              const figures = Array.isArray(content.figures) ? content.figures : []
+              if (!stem.length || stem.some(block => !block || !['text', 'latex'].includes(block.kind) || typeof block.value !== 'string')) {
+                blocked = failure(409, 'INVALID_STATE'); break
+              }
+              if (figures.some(figure => figure.role === 'REQUIRED' && !(figure.status === 'PRESENT' && figure.attachmentId))) {
+                blocked = failure(409, 'INCOMPLETE_REQUIRED_FIGURES'); break
+              }
+              const blocks: Block[] = []
+              for (const block of stem) blocks.push({ kind: block.kind as 'text' | 'latex', value: block.value })
+              for (const option of options) blocks.push({ kind: 'text', value: `${option.label}. ${option.text}` })
+              for (const figure of figures) {
+                if (figure.status === 'PRESENT' && figure.attachmentId) blocks.push({ kind: 'image', value: figure.attachmentId })
+                else blocks.push({ kind: 'text', value: `[可选题图未提供：${figure.caption || figure.id}]` })
+              }
+              mappedItems.push({
+                id: question.id, blocks,
+                source: { kind: 'question-set', id: material.id, revision: material.revision },
+                referenceRevision: 1,
+              })
+              const answer = content.answer
+              if (answer?.status === 'PRESENT' && typeof answer.text === 'string' && answer.text.trim()) {
+                referenceSeeds.push({ itemId: question.id, text: answer.text })
+              }
+            }
+            if (blocked) { reply = blocked; break }
+            const created: PracticeSet = { id: randomUUID(), revision: 1, title: material.title, items: mappedItems }
+            putSet(owner, created)
+            for (const seed of referenceSeeds) {
+              references.set(scope(owner, `material-seed:${created.id}:${seed.itemId}`),
+                { itemId: seed.itemId, revision: 1, text: seed.text } satisfies Reference)
+            }
+            reply = success(201, created)
+            break
+          }
+          case 'getPracticeSet':
+            reply = set ? success(200, set) : missing()
+            break
+          case 'revisePracticeSet': {
+            if (!set) { reply = missing(); break }
+            if (set.revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            const items = new Map(set.items.map(item => [item.id, item]))
+            const itemIds = input.itemIds as string[]
+            if (new Set(itemIds).size !== itemIds.length || itemIds.some(itemId => !items.has(itemId))) {
+              reply = invalid()
+              break
+            }
+            const next: PracticeSet = {
+              ...set, revision: set.revision + 1, title: input.title as string,
+              items: itemIds.map(itemId => items.get(itemId) as Item),
+            }
+            putSet(owner, next)
+            reply = success(200, next)
+            break
+          }
+          case 'startPracticeAttempt': {
+            if (!setHeads.get(scope(owner, input.setId as string))) { reply = missing(); break }
+            const source = getSet(owner, input.setId as string, input.setRevision as number)
+            if (!source) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            const created: Attempt = {
+              id: randomUUID(), setId: input.setId as string, setRevision: input.setRevision as number,
+              revision: 1, status: 'IN_PROGRESS', items: structuredClone(source.items), answers: [],
+            }
+            attempts.set(scope(owner, created.id), created)
+            for (const item of created.items) {
+              const seed = references.get(scope(owner, `material-seed:${created.setId}:${item.id}`)) as Reference | undefined
+              if (seed) references.set(scope(owner, `${created.id}:${item.id}`), [{ ...seed }])
+            }
+            reply = success(201, created)
+            break
+          }
+          case 'getPracticeAttempt':
+            reply = attempt ? success(200, attempt) : missing()
+            break
+          case 'savePracticeAnswers':
+          case 'submitPracticeAttempt': {
+            if (!attempt) { reply = missing(); break }
+            if (attempt.revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            if (attempt.status !== 'IN_PROGRESS') { reply = failure(409, 'INVALID_STATE'); break }
+            if (input.answers && (new Set(input.answers.map(x => x.itemId)).size !== input.answers.length ||
+              input.answers.some(x => !attempt.items.some(item => item.id === x.itemId) ||
+                x.attachmentIds.some(attachment => !resolveAttachment(owner, attachment))))) {
+              reply = invalid()
+              break
+            }
+            const next: Attempt = {
+              ...attempt, revision: attempt.revision + 1,
+              ...(input.answers ? { answers: input.answers } : { status: 'SUBMITTED' as const }),
+            }
+            attempts.set(scope(owner, id), next)
+            reply = success(200, next)
+            break
+          }
+          case 'recordManualJudgment': {
+            if (!attempt) { reply = missing(); break }
+            if (attempt.status !== 'SUBMITTED') { reply = failure(409, 'INVALID_STATE'); break }
+            const item = attempt.items.find(x => x.id === input.itemId)
+            if (!item) { reply = invalid(); break }
+            const historyKey = scope(owner, id + ':' + input.itemId)
+            const history = (grades.get(historyKey) as Grade[] | undefined) ?? []
+            const revisions = (references.get(historyKey) as Reference[] | undefined) ?? []
+            if ((history.at(-1)?.revision ?? 0) !== input.expectedRevision ||
+              (revisions.at(-1)?.revision ?? item.referenceRevision) !== input.referenceRevision) {
+              reply = failure(409, 'REVISION_CONFLICT')
+              break
+            }
+            const grade: Grade = {
+              id: randomUUID(), attemptId: id, submissionRevision: attempt.revision,
+              revision: (history.at(-1)?.revision ?? 0) + 1,
+              answer: attempt.answers.find(x => x.itemId === item.id) ??
+                { itemId: item.id, text: '', attachmentIds: [] },
+              referenceRevision: input.referenceRevision as number, outcome: input.outcome as string,
+              rationale: input.rationale as string,
+            }
+            grades.set(historyKey, [...history, grade])
+            reply = success(201, grade)
+            break
+          }
+          case 'getAttemptHistory': {
+            if (!attempt) { reply = missing(); break }
+            const history = <T,>(store: Store): T[] => attempt.items.flatMap(item =>
+              (store.get(scope(owner, id + ':' + item.id)) as T[] | undefined) ?? [])
+            reply = success(200, { attempt, grades: history<Grade>(grades), references: history<Reference>(references) })
+            break
+          }
+          case 'reviseReference': {
+            if (!attempt) { reply = missing(); break }
+            if (attempt.status !== 'SUBMITTED') { reply = failure(409, 'INVALID_STATE'); break }
+            const item = attempt.items.find(x => x.id === input.itemId)
+            if (!item) { reply = invalid(); break }
+            const refKey = scope(owner, id + ':' + input.itemId)
+            const history = (references.get(refKey) as Reference[] | undefined) ?? []
+            const revision = history.at(-1)?.revision ?? item.referenceRevision
+            if (revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            const changed: Reference = { itemId: item.id, revision: revision + 1, text: input.text as string }
+            references.set(refKey, [...history, changed])
+            reply = success(201, changed)
+            break
+          }
+          case 'previewA4Export':
+          case 'requestA4Export': {
+            if (Boolean(input.setId) !== Boolean(input.setRevision)) { reply = invalid(); break }
+            if (input.setId && !setHeads.get(scope(owner, input.setId))) { reply = missing(); break }
+            const source = input.setId ? getSet(owner, input.setId, input.setRevision as number) : undefined
+            if (input.setId && !source) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            const submission = input.attemptId
+              ? attempts.get(scope(owner, input.attemptId)) as Attempt | undefined
+              : undefined
+            if (input.attemptId && !submission) { reply = missing(); break }
+            if (submission && (!source || submission.setId !== source.id || submission.setRevision !== source.revision ||
+              submission.status !== 'SUBMITTED')) {
+              reply = failure(409, 'INVALID_STATE')
+              break
+            }
+            const items = source ? source.items : select(owner, input.scope ?? {})
+            if (!items) { reply = failure(503, 'ASSET_RULES_UNAVAILABLE'); break }
+            if (!items.length) { reply = failure(409, 'NO_ELIGIBLE_QUESTIONS'); break }
+            const exportReferences = submission && (input.sections ?? []).includes('answer') ? items.flatMap(item => {
+              const current = (references.get(scope(owner, submission.id + ':' + item.id)) as Reference[] | undefined)?.at(-1)
+              return current ? [current] : []
+            }) : []
+            if (op === 'previewA4Export') {
+              reply = success(200, { title: input.title, layout: input.layout, items, references: exportReferences })
+              break
+            }
+            const created: ExportJob = {
+              id: randomUUID(), status: 'QUEUED', layout: input.layout as string, pageFormat: 'A4_PORTRAIT',
+            }
+            exportInputs.set(scope(owner, created.id), { ...input, items, references: exportReferences })
+            exports.set(scope(owner, created.id), created)
+            createdExport = true
+            reply = success(202, created)
+            break
+          }
+          case 'getA4Export':
+            reply = exportJob ? success(200, exportJob) : missing()
+            break
+          case 'retryA4Export': {
+            if (!exportJob) { reply = missing(); break }
+            if (exportJob.status !== 'FAILED') { reply = failure(409, 'INVALID_STATE'); break }
+            if ((exportJob.revision ?? 1) !== input.expectedRevision) {
+              reply = failure(409, 'REVISION_CONFLICT')
+              break
+            }
+            const next: ExportJob = { ...exportJob, status: 'QUEUED', revision: (input.expectedRevision as number) + 1 }
+            exports.set(scope(owner, id), next)
+            reply = success(202, next)
+            break
+          }
+          case 'downloadA4Export': {
+            if (!exportJob) { reply = missing(); break }
+            const pdf = exportJob.status === 'READY' ? download?.(owner, id) : undefined
+            reply = pdf ? [200, pdf] : failure(503, 'EXPORT_UNAVAILABLE')
+            break
+          }
+          default:
+            reply = missing()
+        }
+        if (key && reply[0] < 300) operations.set(key, { fingerprint, reply })
+        return reply
+      })
+      if (createdExport) afterCreateExport?.()
+      if (Buffer.isBuffer(response[1])) {
+        return new Response(new Uint8Array(response[1]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/pdf',
+            'Content-Length': String(response[1].length),
+            'Cache-Control': 'private, no-store',
+            'Content-Disposition': 'attachment; filename="practice.pdf"',
+          },
+        })
+      }
+      return send(response)
+    } catch (error) {
+      console.error('[w5-practice]', error instanceof Error ? error.message : 'unknown error')
+      return send(failure(503, 'SERVICE_UNAVAILABLE'))
+    }
+  }
+}
