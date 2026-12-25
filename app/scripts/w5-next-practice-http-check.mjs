@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {setTimeout as delay} from 'node:timers/promises';
+import {createServer} from 'node:net';
+import {pathToFileURL} from 'node:url';
+
+const {syntheticMaterialImage:fixture}=await import(pathToFileURL(resolve('src/lib/w5/material-fixtures.mjs')).href);
+const dir=mkdtempSync(join(tmpdir(),'w5-next-practice-http-'));
+const artifactDir=process.env.W5_E2E_OUT_DIR;
+let server,db; let requests=0;
+try{
+  const auth=join(dir,'auth.sqlite'),material=join(dir,'material.w5.sqlite'),knowledge=join(dir,'knowledge.sqlite');
+  const accountDb=new DatabaseSync(auth);
+  for(const d of readdirSync('prisma/migrations',{withFileTypes:true}).filter(d=>d.isDirectory()).sort((a,b)=>a.name.localeCompare(b.name)))accountDb.exec(readFileSync(join('prisma/migrations',d.name,'migration.sql'),'utf8'));
+  const accounts=['w5-practice-a','w5-practice-b'].map(name=>{
+    const id=randomUUID(),accountId=randomUUID(),token=randomBytes(32).toString('base64url');
+    accountDb.prepare('INSERT INTO User(id,name,examDate) VALUES(?,?,CURRENT_TIMESTAMP)').run(id,name);
+    accountDb.prepare('INSERT INTO Account(id,userId,loginName,passwordHash) VALUES(?,?,?,?)').run(accountId,id,name,'synthetic');
+    accountDb.prepare('INSERT INTO AccountSession(id,accountId,tokenHash,expiresAt) VALUES(?,?,?,?)').run(randomUUID(),accountId,createHash('sha256').update('bearer\0'+token).digest('hex'),new Date(Date.now()+3600000).toISOString());
+    return {id,token};
+  });
+  // Synthetic W3/W4 authority fixture: a confirmed AccountMistake linked to a stable W4 node.
+  const authorityMistakeId='w5-mistake-projection-fixture';
+  accountDb.prepare("INSERT INTO Subject(id,name) VALUES('math','数学')").run();
+  accountDb.prepare("INSERT INTO KnowledgeNode(id,subjectId,name) VALUES('math-continuity','math','连续性')").run();
+  accountDb.prepare("INSERT INTO AccountMistake(id,userId,subjectId,title,content,updatedAt) VALUES(?,?,'math',?,?,CURRENT_TIMESTAMP)").run(authorityMistakeId,accounts[0].id,'合成权威错题：连续性','求 f(x) 在 x=0 处的连续性类型。');
+  accountDb.prepare("INSERT INTO AccountMistakeNode(mistakeId,nodeId) VALUES(?, 'math-continuity')").run(authorityMistakeId);
+  accountDb.prepare("INSERT INTO AccountMistakeConfirmation(userId,actionId,requestHash,mistakeId) VALUES(?, 'w5-authority-confirm-fixture', 'synthetic-confirmed', ?)").run(accounts[0].id,authorityMistakeId);
+  const w3AttachmentId='w3-local-attachment-fixture';
+  const w3AttachmentBytes=fixture('retryOnce').bytes;
+  accountDb.prepare("INSERT INTO Attachment(id,userId,storageKey,mimeType,byteSize,sha256,state,createdAt,updatedAt) VALUES(?,?,?,?,?,?,'READY',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").run(w3AttachmentId,accounts[0].id,'w3-local-attachment-fixture','image/png',w3AttachmentBytes.length,createHash('sha256').update(w3AttachmentBytes).digest('hex'));
+  accountDb.close();
+  const w4=new DatabaseSync(knowledge);
+  w4.exec(`CREATE TABLE knowledge_system(subject_id TEXT, is_active INTEGER, current_version_id TEXT);
+    CREATE TABLE knowledge_version_node(version_id TEXT, node_id TEXT);
+    INSERT INTO knowledge_system VALUES('math',1,'v1');
+    INSERT INTO knowledge_version_node VALUES('v1','math-limits'),('v1','math-continuity'),('v1','math-sides');`);
+  w4.close();
+  const socket=createServer();await new Promise((ok,bad)=>socket.listen(0,'127.0.0.1',ok).once('error',bad));const port=socket.address().port;await new Promise(ok=>socket.close(ok));
+  mkdirSync(join(dir,'w2'));
+  writeFileSync(join(dir,'w2','w3-local-attachment-fixture'),w3AttachmentBytes);
+  const browser=[process.env.W5_BROWSER,join(process.env.ProgramFiles??'','Google','Chrome','Application','chrome.exe'),join(process.env['ProgramFiles(x86)']??'','Microsoft','Edge','Application','msedge.exe')].find(x=>x&&existsSync(x));
+  const env=Object.fromEntries(Object.entries(process.env).filter(([n])=>/^(path|home|tmp|temp|systemroot|windir|programfiles|programfiles\(x86\))$/i.test(n)));
+  Object.assign(env,{DATABASE_URL:'file:'+auth,W2_AUTH_PROFILE:'integration',W2_PRIVATE_ATTACHMENT_ROOT:join(dir,'w2'),W3_PDF_PRIVATE_ROOT:join(dir,'pdf'),W4_KNOWLEDGE_DB_PATH:knowledge,W5_MATERIAL_DB_PATH:material,W5_BROWSER:browser??'',DEEPSEEK_API_KEY:'',MISTAKE_AI_API_KEY:'',NEXT_TELEMETRY_DISABLED:'1',HOSTNAME:'127.0.0.1',PORT:String(port)});
+  const authBefore=createHash('sha256').update(readFileSync(auth)).digest('hex');
+  server=spawn(process.execPath,['scripts/start-web.mjs'],{env,stdio:'inherit'});
+  const base='http://127.0.0.1:'+port+'/api/v1/', [a,b]=accounts;
+  async function call(method,path,status,who=a,body,key=randomUUID(),expected=who?.id){
+    const h={};if(who)h.Authorization='Bearer '+who.token;if(expected)h['X-Expected-User-Id']=expected;if(method!=='GET'&&key){h['Idempotency-Key']=key;}if(body!==undefined)h['Content-Type']='application/json';
+    const res=await fetch(base+path,{method,headers:h,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});requests++;
+    const type=res.headers.get('content-type')||'';const v=type.includes('json')?await res.json():Buffer.from(await res.arrayBuffer());
+    assert.equal(res.status,status,method+' '+path+' '+JSON.stringify(v).slice(0,800));
+    if(path.startsWith('practice/'))assert.equal(res.headers.get('cache-control'),'private, no-store');
+    return status>=400?v.error:(type.includes('json')?v.data:v);
+  }
+  for(let i=0;;i++){assert.ok(i<160&&server.exitCode===null);try{await fetch(base+'auth/session',{signal:AbortSignal.timeout(2000)});break;}catch{await delay(250);}}
+  assert.equal((await call('GET','auth/session',200)).user.id,a.id);
+  for(const verb of ['GET','POST','PUT'])assert.equal((await call(verb,'practice/sets'+(verb==='GET'?'':'/from-material'),401,null,verb==='GET'?undefined:{})).code,'SESSION_INVALID');
+  assert.equal((await call('POST','practice/sets/from-material',401,a,{materialSetId:'x',materialSetRevision:1},randomUUID(),b.id)).code,'SESSION_INVALID');
+  assert.equal(existsSync(material),false,'unauthenticated traffic must not create material DB');
+  assert.deepEqual((await call('GET','practice/sets',200)).items,[]);
+  console.log('PASS unauthenticated practice verbs/owner mismatch, empty list 200');
+  const path='practice/';
+  async function upload(variant,who=a){
+    const f=fixture(variant),body={fileName:f.fileName,mimeType:f.mimeType,contentBase64:f.contentBase64};
+    const value=await call('POST',path+'material-images',201,who,body);
+    assert.equal(value.sha256,f.sha256);return value;
+  }
+  async function waitJob(id,expected){for(let i=0;i<120;i++){const j=await call('GET',path+'material-jobs/'+id,200);if(!['QUEUED','PROCESSING'].includes(j.status)){assert.equal(j.status,expected,JSON.stringify(j.failure));return j;}await delay(150);}assert.fail('material worker timeout');}
+  const image=await upload('partial');
+  const queued=await call('POST',path+'material-jobs',202,a,{attachmentId:image.id,mode:'ARCHIVE_REPLAY'});
+  const job=await waitJob(queued.id,'PARTIAL');
+  const q=job.questions.find(q=>q.status==='INCOMPLETE'),complete=job.questions.find(q=>q.status==='COMPLETE');
+  const supplement=await upload('ready');
+  const fig=q.content.figures.find(f=>f.role==='REQUIRED');
+  await call('POST',path+'material-jobs/'+job.id+'/questions/'+q.id+'/figures/'+fig.id+'/supplement',200,a,{expectedRevision:q.revision,attachmentId:supplement.id});
+  // Practice snapshot image blocks carry the owner-scoped material image id.
+  // The shared attachment content endpoint resolves it only for the owner;
+  // a real W2/W3 Attachment (seeded above) keeps precedence and still works.
+  const materialImageRes=await fetch(base+'attachments/'+supplement.id+'/content',{headers:{Authorization:'Bearer '+a.token},signal:AbortSignal.timeout(15000)});requests++;
+  assert.equal(materialImageRes.status,200);
+  assert.equal(materialImageRes.headers.get('content-type'),'image/png');
+  assert.equal(materialImageRes.headers.get('content-length'),String(fixture('ready').bytes.length));
+  assert.equal(materialImageRes.headers.get('cache-control'),'private, no-store');
+  assert.equal(materialImageRes.headers.get('x-content-type-options'),'nosniff');
+  assert.equal(materialImageRes.headers.get('etag'),'"sha256-'+fixture('ready').sha256+'"');
+  assert.deepEqual(Buffer.from(await materialImageRes.arrayBuffer()),fixture('ready').bytes);
+  assert.equal((await call('GET','attachments/'+supplement.id+'/content',404,b)).code,'RESOURCE_NOT_FOUND');
+  assert.equal((await call('GET','attachments/'+supplement.id+'/content',401,null)).code,'SESSION_INVALID');
+  assert.equal((await call('GET','attachments/'+supplement.id+'/content',401,a,undefined,randomUUID(),b.id)).code,'SESSION_INVALID');
+  const w3Res=await fetch(base+'attachments/'+w3AttachmentId+'/content',{headers:{Authorization:'Bearer '+a.token},signal:AbortSignal.timeout(15000)});requests++;
+  assert.equal(w3Res.status,200);
+  assert.deepEqual(Buffer.from(await w3Res.arrayBuffer()),w3AttachmentBytes);
+  assert.equal((await call('GET','attachments/'+w3AttachmentId+'/content',404,b)).code,'RESOURCE_NOT_FOUND');
+  console.log('PASS attachment compatibility: own material image 200/sha; cross-account, anonymous, wrong-observer 404/401; W3 attachment precedence');
+  const current=await call('GET',path+'material-jobs/'+job.id,200);
+  const materialKey=randomUUID(),materialBody={title:'W5 formal material mapping',jobId:job.id,expectedJobRevision:current.revision,questionIds:[complete.id,q.id]};
+  const materialSet=await call('POST',path+'question-sets',201,a,materialBody,materialKey);
+  assert.equal(materialSet.items.length,2);
+  console.log('PASS material fixture job READY and owned formal set',materialSet.id);
+  assert.equal((await call('POST',path+'sets/from-material',400,a,{materialSetId:materialSet.id})).code,'INVALID_REQUEST');
+  const mapKey=randomUUID(),mapBody={materialSetId:materialSet.id,materialSetRevision:materialSet.revision};
+  const set=await call('POST',path+'sets/from-material',201,a,mapBody,mapKey);
+  assert.deepEqual(await call('POST',path+'sets/from-material',201,a,mapBody,mapKey),set);
+  assert.equal((await call('POST',path+'sets/from-material',409,a,{...mapBody,materialSetRevision:2},mapKey)).code,'IDEMPOTENCY_CONFLICT');
+  assert.equal(set.revision,1);assert.equal(set.title,materialSet.title);assert.equal(set.items.length,2);
+  const mappedQ=set.items.find(x=>x.id===q.id),mappedComplete=set.items.find(x=>x.id===complete.id);
+  assert.ok(mappedQ.blocks.some(x=>x.kind==='image'&&x.value===supplement.id));
+  assert.ok(mappedComplete.blocks.some(x=>x.kind==='text'&&x.value.includes(complete.content.stem[0].value)));
+  assert.deepEqual(mappedQ.source,{kind:'question-set',id:materialSet.id,revision:materialSet.revision});
+  assert.equal(mappedQ.referenceRevision,1);
+  const listed=await call('GET',path+'sets',200);assert.deepEqual(listed.items,[set]);
+  assert.deepEqual(await call('GET',path+'sets/'+set.id,200),set);
+  assert.deepEqual((await call('GET',path+'sets',200,b)).items,[]);
+  await call('GET',path+'sets/'+set.id,404,b);
+  await call('POST',path+'sets/from-material',404,b,mapBody);
+  console.log('PASS from-material mapping, list, replay/conflict, cross-account 404');
+  const mistakeBody={subjectId:'math',catalogVersion:'v1',nodeIds:[],limit:20};
+  const mistakeSet=await call('POST',path+'sets',201,a,mistakeBody);
+  assert.equal(mistakeSet.revision,1);assert.equal(mistakeSet.items.length,1);
+  assert.deepEqual(mistakeSet.items[0].source,{kind:'mistake',id:authorityMistakeId,revision:1});
+  assert.ok(mistakeSet.items[0].blocks.some(x=>x.kind==='text'&&x.value.includes('求 f(x)')));
+  assert.ok((await call('GET',path+'sets',200)).items.some(x=>x.id===mistakeSet.id));
+  assert.equal((await call('GET',path+'sets/'+mistakeSet.id,404,b)).code,'RESOURCE_NOT_FOUND');
+  console.log('PASS W3/W4 read-only authority projection creates mistake practice',mistakeSet.id);
+  const start=await call('POST',path+'attempts',201,a,{setId:set.id,setRevision:1});
+  assert.equal(start.status,'IN_PROGRESS');assert.equal(start.revision,1);assert.equal(start.items.length,2);
+  const startedHistory=await call('GET',path+'attempts/'+start.id+'/history',200);
+  assert.equal(startedHistory.attempt.id,start.id);assert.ok(startedHistory.references.length>=1);
+  const seededId=startedHistory.references[0].itemId;
+  const editedSet=await call('PUT',path+'sets/'+set.id,200,a,{expectedRevision:1,title:'W5 practice v2',itemIds:[complete.id]});
+  assert.equal(editedSet.revision,2);assert.equal(editedSet.items.length,1);
+  assert.equal((await call('PUT',path+'sets/'+set.id,409,a,{expectedRevision:1,title:'stale',itemIds:[complete.id]})).code,'REVISION_CONFLICT');
+  assert.deepEqual(await call('GET',path+'sets/'+set.id,200),editedSet);
+  assert.equal((await call('GET',path+'attempts/'+start.id,200)).items.length,2,'attempt snapshot immutable');
+  await call('GET',path+'attempts/'+start.id,404,b);await call('GET',path+'attempts/'+start.id+'/history',404,b);
+  console.log('PASS attempt snapshot, immutable set v1, revision conflict, cross-account history');
+  const answers=start.items.map((item,i)=>({itemId:item.id,text:i===0?'C':'C',attachmentIds:[]}));
+  const saveKey=randomUUID(),saveBody={expectedRevision:1,answers};
+  const saved=await call('PUT',path+'attempts/'+start.id+'/answers',200,a,saveBody,saveKey);
+  assert.equal(saved.revision,2);assert.equal(saved.status,'IN_PROGRESS');
+  assert.deepEqual(await call('PUT',path+'attempts/'+start.id+'/answers',200,a,saveBody,saveKey),saved);
+  assert.equal((await call('PUT',path+'attempts/'+start.id+'/answers',409,a,{...saveBody,answers:[]},saveKey)).code,'IDEMPOTENCY_CONFLICT');
+  const submitKey=randomUUID(),submitBody={expectedRevision:2};
+  const submitted=await call('POST',path+'attempts/'+start.id+'/submission',200,a,submitBody,submitKey);
+  assert.equal(submitted.status,'SUBMITTED');assert.equal(submitted.revision,3);
+  assert.deepEqual(await call('POST',path+'attempts/'+start.id+'/submission',200,a,submitBody,submitKey),submitted);
+  assert.equal((await call('PUT',path+'attempts/'+start.id+'/answers',409,a,{expectedRevision:3,answers:[]})).code,'INVALID_STATE');
+  console.log('PASS draft save/submit replay, idempotency conflict, frozen submitted state');
+  const refRevise=await call('POST',path+'attempts/'+start.id+'/references',201,a,{itemId:seededId,expectedRevision:1,text:'参考答案修订 v2（合成验收）'});
+  assert.equal(refRevise.revision,2);
+  assert.equal((await call('POST',path+'attempts/'+start.id+'/references',409,a,{itemId:seededId,expectedRevision:1,text:'stale'})).code,'REVISION_CONFLICT');
+  const historyAfterRef=await call('GET',path+'attempts/'+start.id+'/history',200);
+  assert.ok(historyAfterRef.references.some(x=>x.itemId===seededId&&x.revision===2));
+  const gradeItem=historyAfterRef.attempt.items.find(x=>x.id!==seededId)??historyAfterRef.attempt.items[0];
+  const gradeRefs=historyAfterRef.references.filter(x=>x.itemId===gradeItem.id);
+  const gradeRefRev=gradeRefs.at(-1)?.revision??gradeItem.referenceRevision;
+  const g1=await call('POST',path+'attempts/'+start.id+'/judgments',201,a,{expectedRevision:0,itemId:gradeItem.id,outcome:'CORRECT',rationale:'合成人工判分一',referenceRevision:gradeRefRev});
+  const g2=await call('POST',path+'attempts/'+start.id+'/judgments',201,a,{expectedRevision:1,itemId:gradeItem.id,outcome:'INCORRECT',rationale:'合成人工判分二',referenceRevision:gradeRefRev});
+  assert.equal(g1.revision,1);assert.equal(g2.revision,2);
+  assert.equal((await call('POST',path+'attempts/'+start.id+'/judgments',409,a,{expectedRevision:1,itemId:gradeItem.id,outcome:'CORRECT',rationale:'stale',referenceRevision:gradeRefRev})).code,'REVISION_CONFLICT');
+  const historyFinal=await call('GET',path+'attempts/'+start.id+'/history',200);
+  assert.equal(historyFinal.grades.length,2);assert.equal(historyFinal.grades.at(-1).outcome,'INCORRECT');
+  assert.ok(historyFinal.references.some(x=>x.revision===2&&x.text.includes('合成验收')));
+  console.log('PASS reference revision history, manual judgment CAS, history restore',seededId,gradeItem.id);
+  const scope={subjectId:'math',catalogVersion:'v1',nodeIds:[],limit:20};
+  const exportBase={title:'W5 A4 合成验收',scope,sections:['mistake','answer'],layout:'FOLLOW_QUESTION',setId:set.id,setRevision:1,attemptId:start.id};
+  const preview=await call('POST',path+'export-preview',200,a,exportBase);
+  assert.equal(preview.items.length,2);assert.ok(preview.references.some(x=>x.itemId===seededId&&x.revision===2));
+  const exportKey=randomUUID();
+  const exportJob=await call('POST',path+'exports',202,a,exportBase,exportKey);
+  assert.deepEqual(await call('POST',path+'exports',202,a,exportBase,exportKey),exportJob);
+  assert.equal((await call('POST',path+'exports',409,a,{...exportBase,title:'changed'},exportKey)).code,'IDEMPOTENCY_CONFLICT');
+  await call('GET',path+'exports/'+exportJob.id,404,b);
+  let finalJob=exportJob;for(let i=0;i<240;i++){finalJob=await call('GET',path+'exports/'+exportJob.id,200,a);if(!['QUEUED','RUNNING'].includes(finalJob.status))break;await delay(500);}
+  assert.equal(finalJob.status,'READY',JSON.stringify(finalJob));
+  const pdf=await call('GET',path+'exports/'+exportJob.id+'/content',200,a);
+  assert.ok(Buffer.isBuffer(pdf));assert.equal(pdf.subarray(0,4).toString(),'%PDF');assert.ok(pdf.length>3000);
+  await call('GET',path+'exports/'+exportJob.id+'/content',404,b);
+  if(artifactDir){mkdirSync(artifactDir,{recursive:true});writeFileSync(join(artifactDir,'w5-practice-export.pdf'),pdf);writeFileSync(join(artifactDir,'w5-practice-http-summary.json'),JSON.stringify({ok:true,requests,accounts:accounts.map(x=>x.id),materialSetId:materialSet.id,practiceSetId:set.id,attemptId:start.id,exportJobId:exportJob.id,pdfBytes:pdf.length,pdfSha256:createHash('sha256').update(pdf).digest('hex'),seededId,gradeItemId:gradeItem.id},null,2));}
+  console.log('PASS A4 preview/render/download private',exportJob.id,pdf.length,'bytes');
+  db=new DatabaseSync(material,{readOnly:true});
+  assert.equal(db.prepare('PRAGMA application_id').get().application_id,0x4b465735);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version,2);
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+  assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
+  assert.ok(statSync(material).ino!==statSync(auth).ino);
+  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('User','AccountMistake','knowledge_system')").get().n,0);
+  const after=createHash('sha256').update(readFileSync(auth)).digest('hex');assert.equal(after,authBefore,'auth database bytes unchanged by W5');
+  console.log('PASS W5 schema v2, SQLite integrity/foreign keys, W2 auth DB unchanged');
+  console.log('W5_NEXT_PRACTICE_HTTP_PASS requests='+requests);
+}catch(error){console.error('W5_NEXT_PRACTICE_HTTP_FAIL',error?.stack??String(error));process.exitCode=1;}
+finally{
+  try{db?.close();if(server&&server.exitCode===null&&server.signalCode===null){server.kill();await Promise.race([new Promise(r=>server.once('exit',r)),delay(3000)]);}}catch{}
+  for(let i=0;i<10;i++){try{rmSync(dir,{recursive:true,force:true});break;}catch(error){if(i===9){console.error('W5_NEXT_PRACTICE_HTTP_CLEANUP',error?.code??'unknown');break;}await delay(250);}}
+}

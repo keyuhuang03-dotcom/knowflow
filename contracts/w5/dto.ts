@@ -1,0 +1,112 @@
+export type Revision = number;
+export type AssetRef = { kind: 'mistake' | 'question-set' | 'understanding' | 'note'; id: string; revision: Revision };
+export type Block = { kind: 'text' | 'latex' | 'image'; value: string };
+export type Selection = { subjectId: string; catalogVersion: string; nodeIds: string[]; limit: number };
+export type Item = { id: string; blocks: Block[]; source: AssetRef; referenceRevision: Revision };
+export type QuestionSet = { id: string; revision: Revision; title: string; items: Item[]; deletedAt?: string };
+export type Start = { setId: string; setRevision: Revision };
+export type Answer = { itemId: string; text: string; attachmentIds: string[] };
+export type Attempt = Start & { id: string; revision: Revision; status: 'IN_PROGRESS' | 'SUBMITTED'; items: Item[]; answers: Answer[] };
+export type Transition = { expectedRevision: Revision };
+export type Save = Transition & { answers: Answer[] };
+export type EditSet = Transition & { title: string; itemIds: string[] };
+/** Append selected COMPLETE questions from an immutable formal Material set; duplicates are rejected. */
+export type ExtendSet = Transition & { materialSetId: string; materialSetRevision: Revision; questionIds: string[] };
+export type Outcome = 'CORRECT' | 'INCORRECT' | 'UNDETERMINED';
+export type Judgment = Transition & { itemId: string; outcome: Outcome; rationale: string; referenceRevision: Revision };
+/** Human-written grade. Supersedes manual revisions only; AUTO history remains retained separately. */
+export type Grade = { id: string; attemptId: string; submissionRevision: Revision; revision: Revision; answer: Answer; referenceRevision: Revision; outcome: Outcome; rationale: string; gradingMode: 'MANUAL'; supersedesGradeId?: string };
+export type AutoGrade = { id: string; attemptId: string; itemId: string; submissionRevision: Revision; revision: Revision; answer: Answer; referenceRevision: Revision; outcome: 'CORRECT' | 'INCORRECT'; gradingMode: 'AUTO'; reason: 'OBJECTIVE_OPTION_EXACT' };
+export type GradingState = { itemId: string; status: 'AUTO_GRADED' | 'MANUAL_GRADED' | 'NEEDS_MANUAL'; outcome: Outcome | null; gradingMode: 'AUTO' | 'MANUAL' | null; referenceRevision: Revision | null; manualOverridesAuto: boolean };
+export type Layout = 'FOLLOW_QUESTION' | 'AT_END';
+/** Supply scope for authority assets, or setId+setRevision for an immutable snapshot. Do not invent a catalogVersion for snapshots. */
+export type ExportRequest = { title: string; scope?: Selection; sections: ('definition' | 'formula' | 'understanding' | 'note' | 'mistake' | 'cause' | 'answer')[]; layout: Layout; setId?: string; setRevision?: Revision; attemptId?: string };
+export type ExportSource = { kind: 'authority'; scope: Selection } | { kind: 'question-set'; setId: string; setRevision: Revision; attemptId?: string };
+export type ExportJob = { id: string; status: 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED'; layout: Layout; pageFormat: 'A4_PORTRAIT'; revision?: Revision; source?: ExportSource };
+export type ReferenceEdit = Transition & { itemId: string; text: string };
+export type Reference = { itemId: string; revision: Revision; text: string };
+/** grades=manual history; autoGrades=immutable automatic judgments; gradingStates=final materialized view. */
+export type History = { attempt: Attempt; grades: Grade[]; references: Reference[]; autoGrades: AutoGrade[]; gradingStates: GradingState[] };
+export type ExportPreview = { title: string; layout: Layout; items: Item[]; references: Reference[]; source: ExportSource };
+export type ErrorCode = 'INVALID_REQUEST' | 'SESSION_INVALID' | 'RESOURCE_NOT_FOUND' | 'NO_ELIGIBLE_QUESTIONS' | 'ASSET_RULES_UNAVAILABLE' | 'REVISION_CONFLICT' | 'IDEMPOTENCY_CONFLICT' | 'INVALID_STATE' | 'EXPORT_UNAVAILABLE' | 'SERVICE_UNAVAILABLE'
+  | 'FILE_TOO_LARGE' | 'UNSUPPORTED_MEDIA_TYPE' | 'LIVE_AI_NOT_ENABLED' | 'INCOMPLETE_REQUIRED_FIGURES';
+export type ErrorResponse = { error: { code: ErrorCode; message: string; requestId: string } };
+export type Success<T> = { data: T };
+
+// W5-B.T01/T02 素材提题候选契约。所有路径仍位于 /api/v1/practice，归属人来自已认证会话。
+export type MaterialJobStatus = 'QUEUED' | 'PROCESSING' | 'PARTIAL' | 'READY' | 'FAILED' | 'ABANDONED';
+export type MaterialRecognitionMode = 'ARCHIVE_REPLAY';
+export type MaterialImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
+export type MaterialQuestionStatus = 'COMPLETE' | 'INCOMPLETE';
+export type MaterialFigureRole = 'REQUIRED' | 'OPTIONAL';
+export type MaterialFigureStatus = 'PRESENT' | 'MISSING';
+export type MaterialAnswerStatus = 'PRESENT' | 'MISSING' | 'UNMATCHED';
+export type MaterialAttemptStatus = 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'LEASE_EXPIRED';
+
+export type MaterialImage = { id: string; fileName: string; mimeType: MaterialImageMimeType; byteSize: number; sha256: string; createdAt: string };
+export type UploadMaterialImage = { fileName: string; mimeType: MaterialImageMimeType; contentBase64: string };
+/** `LIVE_AI` is deliberately absent from the accepted enum; attempts return LIVE_AI_NOT_ENABLED and create nothing. */
+export type CreateMaterialJob = { attachmentId: string; mode: MaterialRecognitionMode };
+
+export type MaterialBlock = { kind: 'text' | 'latex'; value: string };
+export type MaterialOption = { label: string; text: string };
+export type MaterialAnswer = { status: MaterialAnswerStatus; text: string };
+export type MaterialFigure = {
+  id: string; role: MaterialFigureRole; status: MaterialFigureStatus; caption: string;
+  /** Present only when status is PRESENT. Must belong to the authenticated owner. */
+  attachmentId?: string;
+};
+export type MaterialQuestionContent = {
+  stem: MaterialBlock[]; options: MaterialOption[]; answer: MaterialAnswer;
+  analysis: string; figures: MaterialFigure[];
+};
+export type MaterialQuestionSource = {
+  kind: 'material-image'; jobId: string; attachmentId: string; sourceKey: string; page: number; revision: number;
+};
+export type MaterialQuestion = {
+  id: string; revision: number; status: MaterialQuestionStatus;
+  /** Server-derived; a client cannot erase missing figure markers or declare them present. */
+  reasonCodes: ('REQUIRED_FIGURE_MISSING')[];
+  missingRequiredFigureIds: string[]; optionalMissingFigureIds: string[];
+  content: MaterialQuestionContent; source: MaterialQuestionSource; createdAt: string;
+};
+export type MaterialAttempt = {
+  attemptNo: number; status: MaterialAttemptStatus; startedAt: string; finishedAt: string | null;
+  failureCode: string | null; leaseExpiresAt?: string;
+};
+export type MaterialJobSource = {
+  attachmentId: string; fileName: string; mimeType: MaterialImageMimeType; byteSize: number; sha256: string;
+};
+export type MaterialJobFailure = { code: string; retryable: boolean; message: string };
+export type MaterialRecognition = {
+  mode: MaterialRecognitionMode;
+  /** Always false in this candidate; replay results are not live AI output. */
+  liveAiUsed: false;
+  archive: { archiveId: string; archiveVersion: string } | null;
+};
+export type MaterialJob = {
+  id: string; revision: number; status: MaterialJobStatus; mode: MaterialRecognitionMode;
+  recognition: MaterialRecognition; source: MaterialJobSource;
+  failure: MaterialJobFailure | null; notices: string[]; questions: MaterialQuestion[];
+  counts: { activeQuestions: number; completeQuestions: number; incompleteQuestions: number; missingAnswerQuestions: number };
+  attempts: MaterialAttempt[]; createdAt: string; updatedAt: string;
+};
+
+/** Edits the current preview; figureRoles must cover every current figure id exactly once. */
+export type CorrectMaterialQuestion = {
+  expectedRevision: number; stem: MaterialBlock[]; options: MaterialOption[]; answer: MaterialAnswer;
+  analysis: string; figureRoles: { id: string; role: MaterialFigureRole }[];
+};
+/** Attach a same-owner uploaded image to one missing figure; the server derives PRESENT status. */
+export type SupplementMaterialFigure = { expectedRevision: number; attachmentId: string };
+export type ReviseMaterialJob = { expectedRevision: number };
+/** Original preview order is kept; selected items must currently be COMPLETE. */
+export type CreateFormalQuestionSet = { title: string; jobId: string; expectedJobRevision: number; questionIds: string[] };
+/** Creates a new immutable snapshot using each selected question's newest curated revision. */
+export type UpdateFormalQuestionSet = { expectedRevision: number; title: string; questionIds: string[] };
+export type FormalQuestionSet = {
+  id: string; revision: number; status: 'CONFIRMED'; title: string;
+  source: { kind: 'material-intake'; jobId: string; jobRevision: number };
+  /** Frozen item snapshots, not mutable draft views. */
+  items: MaterialQuestion[]; createdAt: string;
+};

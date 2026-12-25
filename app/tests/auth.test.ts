@@ -55,9 +55,66 @@ test("all business API and uploaded-file exports carry independent access guards
       continue;
     }
     if (route === "src/app/api/v1/[...intake]/route.ts") {
-      assert.match(source, /export \{ dispatch as GET, dispatch as POST \}/, p);
+      assert.match(source, /export \{ dispatch as GET, dispatch as POST, dispatch as PATCH \}/, p);
       assert.match(source, /routes\(open\(url\.slice\(5\)\), root, withAccountAccess\)/, p);
+      assert.match(source, /pdfRoutes\(pdfStore\(privateRoot\), privateRoot, withAccountAccess, readBounded\)/, p);
+      assert.match(readFileSync("src/lib/w3/pdf-product.mjs", "utf8"), /return withAccountAccess\(/, p);
       assert.match(readFileSync("src/lib/w2/intake-service.mjs", "utf8"), /const business = withAccountAccess\(/, p);
+      continue;
+    }
+    if (route === "src/app/api/v1/ai-intake/[[...action]]/route.ts") {
+      assert.match(source, /export \{ dispatch as GET, dispatch as POST \}/, p);
+      assert.match(source, /const owned = withAccountAccess<\[Context\]>\(unauthorized, /, p);
+      assert.match(source, /if \(!request\.headers\.get\("authorization"\)\) return unauthorized\(\)/, p);
+      continue;
+    }
+    if (route === "src/app/api/v1/ai-config/route.ts") {
+      assert.match(source, /export \{ dispatch as GET, dispatch as PUT \}/, p);
+      assert.match(source, /const owned = withAccountAccess<\[\]>\(unauthorized, /, p);
+      assert.match(source, /getAiConfigView\(db, userId\)/, p);
+      assert.doesNotMatch(source, /if \(!request\.headers\.get\("authorization"\)\)/, p);
+      continue;
+    }
+    if (route === "src/app/api/v1/practice/[[...path]]/route.ts") {
+      // W5 exports must all use the same W2 account guard, never bypass it.
+      assert.match(source, /import \{ withAccountAccess \} from ['"]@\/lib\/auth-v1['"]/, p);
+      assert.match(source, /const handler = withAccountAccess<\[RouteContext\]>\(invalidSession, owned\)/, p);
+      const exportBlock = source.match(/export\s*\{([^}]+)\}/);
+      assert.ok(exportBlock, p);
+      const aliases = [...exportBlock[1].matchAll(/\b(\w+)\s+as\s+(GET|POST|PUT|PATCH|DELETE)\b/g)];
+      assert.deepEqual(aliases.map(m => m[2]).sort(), ["DELETE", "GET", "POST", "PUT"], p);
+      for (const alias of aliases) assert.equal(alias[1], "handler", p);
+      assert.doesNotMatch(source, /export\s+(?:async\s+function|function|const)\s+(?:GET|POST|PUT|PATCH|DELETE)\b/, p);
+      continue;
+    }
+    if (route === "src/app/api/v1/knowledge/[[...path]]/route.ts") {
+      // W4 共享账号守卫：所有导出方法必须指向同一个 withAccountAccess 包装的 handler。
+      assert.match(source, /import \{ withAccountAccess \} from "@\/lib\/auth-v1";/, p);
+      assert.match(source, /const handler = withAccountAccess<\[RouteContext\]>\(invalidSession, owned\);/, p);
+      const exportBlock = source.match(/export\s*\{([^}]+)\}\s*;/);
+      assert.ok(exportBlock, p);
+      const aliases = [...exportBlock[1].matchAll(/\b(\w+)\s+as\s+(GET|POST|PUT|PATCH|DELETE)\b/g)];
+      assert.deepEqual(aliases.map(m => m[2]).sort(), ["DELETE", "GET", "PATCH", "POST", "PUT"], p);
+      for (const alias of aliases) assert.equal(alias[1], "handler", p);
+      continue;
+    }
+    if (route === "src/app/api/v1/assets/[[...path]]/route.ts") {
+      // V1.1 个人学习资产的每个导出方法都必须由同一个共享账号守卫包装。
+      assert.match(source, /import \{ withAccountAccess \} from "@\/lib\/auth-v1";/, p);
+      assert.match(source, /const handler = withAccountAccess<\[RouteContext\]>\(invalidSession, owned\);/, p);
+      const exportBlock = source.match(/export\s*\{([^}]+)\}\s*;/);
+      assert.ok(exportBlock, p);
+      const aliases = [...exportBlock[1].matchAll(/\b(\w+)\s+as\s+(GET|POST|PUT|PATCH|DELETE)\b/g)];
+      assert.deepEqual(aliases.map(m => m[2]).sort(), ["DELETE", "GET", "PATCH", "POST", "PUT"], p);
+      for (const alias of aliases) assert.equal(alias[1], "handler", p);
+      continue;
+    }
+    if (route === "src/app/api/mistakes/[id]/history/route.ts") {
+      // W3/W4 历史证据也是账号私有数据：旧 withAccess 只允许 legacy 调用，
+      // 外层必须由独立会话守卫确认账号归属，不能仅因路由位于 mistakes 下就放行。
+      assert.match(source, /export const GET = withAccountAccess\(\s*withAccess\(/, p);
+      assert.match(source, /listHistoryOwned,?\s*\);/, p);
+      assert.doesNotMatch(source, /export const (POST|PUT|PATCH|DELETE) =/, p);
       continue;
     }
     const isDual = /^src\/app\/api\/mistakes\/(?:\[id\]\/)?route\.ts$/.test(p.replaceAll("\\", "/"));
@@ -66,6 +123,51 @@ test("all business API and uploaded-file exports carry independent access guards
       : /export const (GET|POST|PUT|PATCH|DELETE) = withAccess\(/, p);
   }
   assert.ok(routes.length > 20);
+});
+test("every exported W4 knowledge HTTP method is rejected by the shared session guard without credentials", async () => {
+  const route = await import("../src/app/api/v1/knowledge/[[...path]]/route");
+  const methods = ["DELETE", "GET", "PATCH", "POST", "PUT"] as const;
+  assert.deepEqual(
+    Object.keys(route).filter(key => (methods as readonly string[]).includes(key)).sort(),
+    [...methods].sort(),
+  );
+  const context = { params: Promise.resolve({ path: [] as string[] }) };
+  for (const method of methods) {
+    const request = new Request("http://localhost/api/v1/knowledge", {
+      method,
+      headers: { "content-type": "application/json" },
+      ...(method === "GET" ? {} : { body: "{}" }),
+    });
+    const response = await route[method](request, context);
+    assert.equal(response.status, 401, method);
+    assert.equal(response.headers.get("www-authenticate"), "Bearer", method);
+    assert.equal(response.headers.get("cache-control"), "private, no-store", method);
+    const body = await response.json() as { error: { code: string; requestId: string } };
+    assert.equal(body.error.code, "SESSION_INVALID", method);
+    assert.match(body.error.requestId, /^[a-f0-9-]{36}$/, method);
+  }
+});
+test("every exported V1.1 personal-asset HTTP method is rejected by the shared session guard without credentials", async () => {
+  const route = await import("../src/app/api/v1/assets/[[...path]]/route");
+  const methods = ["DELETE", "GET", "PATCH", "POST", "PUT"] as const;
+  assert.deepEqual(
+    Object.keys(route).filter(key => (methods as readonly string[]).includes(key)).sort(),
+    [...methods].sort(),
+  );
+  for (const method of methods) {
+    const request = new Request("http://localhost/api/v1/assets/notes", {
+      method,
+      headers: { "content-type": "application/json" },
+      ...(method === "GET" ? {} : { body: "{}" }),
+    });
+    const response = await route[method](request, { params: Promise.resolve({ path: ["notes"] }) });
+    assert.equal(response.status, 401, method);
+    assert.equal(response.headers.get("www-authenticate"), "Bearer", method);
+    assert.equal(response.headers.get("cache-control"), "private, no-store", method);
+    const body = await response.json() as { error: { code: string; requestId: string } };
+    assert.equal(body.error.code, "SESSION_INVALID", method);
+    assert.match(body.error.requestId, /^[a-f0-9-]{36}$/, method);
+  }
 });
 test("HTTPS login uses Secure cookies and brute-force retries are bounded", async () => {
   process.env.APP_ORIGIN = "https://study.example.com"; process.env.AUTH_USERNAME = "fixture"; process.env.AUTH_SECRET = "fixture-secret-with-at-least-32-characters"; process.env.AUTH_PASSWORD_HASH = await hashPassword("fixture-password-long");

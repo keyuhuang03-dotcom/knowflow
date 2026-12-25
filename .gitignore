@@ -85,3 +85,6 @@ __pycache__/
 
 # Local-only graph comparison experiment; bundled system font is not distributable.
 /tools/limit-graph-demo/
+
+*.w5.sqlite
+*.w5.sqlite-*
