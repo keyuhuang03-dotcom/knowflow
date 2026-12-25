@@ -1048,6 +1048,131 @@
         }
       }
     },
+    "/api/v1/practice/attempts/{id}/mistakes": {
+      "post": {
+        "operationId": "returnPracticeMistake",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Existing canonical mistake; no overwrite",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/MistakeReturnReceipt"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/MistakeReturnReceipt"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MistakeReturn"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/practice/attempts/{id}/history": {
       "get": {
         "operationId": "getAttemptHistory",
@@ -3041,7 +3166,10 @@
                   "FILE_TOO_LARGE",
                   "UNSUPPORTED_MEDIA_TYPE",
                   "LIVE_AI_NOT_ENABLED",
-                  "INCOMPLETE_REQUIRED_FIGURES"
+                  "INCOMPLETE_REQUIRED_FIGURES",
+                  "MISTAKE_NOT_ELIGIBLE",
+                  "CATALOG_SCOPE_INVALID",
+                  "MISTAKE_HISTORY_RETAINED"
                 ]
               },
               "message": {
@@ -3113,6 +3241,142 @@
           "kind",
           "id",
           "revision"
+        ],
+        "additionalProperties": false
+      },
+      "MistakeReturn": {
+        "type": "object",
+        "properties": {
+          "itemId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "attemptRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "judgmentRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "subjectId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "catalogVersion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "nodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 3,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "itemId",
+          "attemptRevision",
+          "judgmentRevision",
+          "subjectId",
+          "catalogVersion",
+          "nodeIds"
+        ],
+        "additionalProperties": false
+      },
+      "MistakeReturnProvenance": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/AssetRef"
+          },
+          "itemId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "setId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "setRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "attemptId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "attemptRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "judgmentId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "judgmentRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "referenceRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "subjectId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "catalogVersion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "nodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "source",
+          "itemId",
+          "setId",
+          "setRevision",
+          "attemptId",
+          "attemptRevision",
+          "judgmentId",
+          "judgmentRevision",
+          "referenceRevision",
+          "subjectId",
+          "catalogVersion",
+          "nodeIds"
+        ],
+        "additionalProperties": false
+      },
+      "MistakeReturnReceipt": {
+        "type": "object",
+        "properties": {
+          "mistakeId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/MistakeReturnProvenance"
+          }
+        },
+        "required": [
+          "mistakeId",
+          "created",
+          "provenance"
         ],
         "additionalProperties": false
       },

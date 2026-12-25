@@ -29,7 +29,7 @@ export type Reference = { itemId: string; revision: Revision; text: string };
 export type History = { attempt: Attempt; grades: Grade[]; references: Reference[]; autoGrades: AutoGrade[]; gradingStates: GradingState[] };
 export type ExportPreview = { title: string; layout: Layout; items: Item[]; references: Reference[]; source: ExportSource };
 export type ErrorCode = 'INVALID_REQUEST' | 'SESSION_INVALID' | 'RESOURCE_NOT_FOUND' | 'NO_ELIGIBLE_QUESTIONS' | 'ASSET_RULES_UNAVAILABLE' | 'REVISION_CONFLICT' | 'IDEMPOTENCY_CONFLICT' | 'INVALID_STATE' | 'EXPORT_UNAVAILABLE' | 'SERVICE_UNAVAILABLE'
-  | 'FILE_TOO_LARGE' | 'UNSUPPORTED_MEDIA_TYPE' | 'LIVE_AI_NOT_ENABLED' | 'INCOMPLETE_REQUIRED_FIGURES';
+  | 'FILE_TOO_LARGE' | 'UNSUPPORTED_MEDIA_TYPE' | 'LIVE_AI_NOT_ENABLED' | 'INCOMPLETE_REQUIRED_FIGURES' | 'MISTAKE_NOT_ELIGIBLE' | 'CATALOG_SCOPE_INVALID' | 'MISTAKE_HISTORY_RETAINED';
 export type ErrorResponse = { error: { code: ErrorCode; message: string; requestId: string } };
 export type Success<T> = { data: T };
 
@@ -110,3 +110,8 @@ export type FormalQuestionSet = {
   /** Frozen item snapshots, not mutable draft views. */
   items: MaterialQuestion[]; createdAt: string;
 };
+
+/** T07: latest manual INCORRECT judgment, immutable submitted attempt, explicit active catalog selection. */
+export type MistakeReturn = { itemId: string; attemptRevision: Revision; judgmentRevision: Revision; subjectId: string; catalogVersion: string; nodeIds: string[] };
+export type MistakeReturnProvenance = { source: AssetRef; itemId: string; setId: string; setRevision: Revision; attemptId: string; attemptRevision: Revision; judgmentId: string; judgmentRevision: Revision; referenceRevision: Revision; subjectId: string; catalogVersion: string; nodeIds: string[] };
+export type MistakeReturnReceipt = { mistakeId: string; created: boolean; provenance: MistakeReturnProvenance };

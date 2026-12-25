@@ -47,3 +47,5 @@ jobs:
           export W5_KATEX_MODULE="$(node --input-type=module -e 'import {pathToFileURL} from "node:url"; console.log(pathToFileURL(process.cwd() + "/app/node_modules/katex/dist/katex.mjs").href)')"
           node --test contracts/w5/mock.test.mjs contracts/w5/candidate.test.mjs
       - run: npm run build -- --webpack
+      - name: T07 real isolated Next HTTP and canonical return
+        run: W5_T07_ONLY=1 node scripts/w5-next-practice-http-check.mjs

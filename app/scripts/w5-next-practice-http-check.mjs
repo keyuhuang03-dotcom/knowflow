@@ -168,6 +168,58 @@ try{
   assert.equal(historyFinal.grades.length,2);assert.equal(historyFinal.grades.at(-1).outcome,'INCORRECT');
   assert.ok(historyFinal.references.some(x=>x.revision===2&&x.text.includes('合成验收')));
   console.log('PASS reference revision history, manual judgment CAS, history restore',seededId,gradeItem.id);
+  async function verifyT07(){
+  // T07 runs only after the pre-existing read-only authority assertion above.
+  const t07Path=path+'attempts/'+start.id+'/mistakes';
+  const retBody={itemId:gradeItem.id,attemptRevision:submitted.revision,judgmentRevision:g2.revision,subjectId:'math',catalogVersion:'v1',nodeIds:['math-continuity']};
+  const knowledgeBefore=createHash('sha256').update(readFileSync(knowledge)).digest('hex');
+  assert.equal((await call('POST',t07Path,404,b,retBody)).code,'RESOURCE_NOT_FOUND');
+  assert.equal((await call('POST',t07Path,401,null,retBody)).code,'SESSION_INVALID');
+  assert.equal((await call('POST',t07Path,401,a,retBody,randomUUID(),b.id)).code,'SESSION_INVALID');
+  assert.equal((await call('POST',t07Path,409,a,{...retBody,judgmentRevision:g1.revision})).code,'REVISION_CONFLICT');
+  assert.equal((await call('POST',t07Path,409,a,{...retBody,itemId:seededId,judgmentRevision:1})).code,'MISTAKE_NOT_ELIGIBLE');
+  assert.equal((await call('POST',t07Path,409,a,{...retBody,catalogVersion:'wrong'})).code,'CATALOG_SCOPE_INVALID');
+  assert.equal((await call('POST',t07Path,409,a,{...retBody,nodeIds:['not-a-node']})).code,'CATALOG_SCOPE_INVALID');
+  assert.equal((await call('POST',t07Path,400,a,{...retBody,nodeIds:[]})).code,'INVALID_REQUEST');
+  const dataBefore=await call('GET',path+'attempts/'+start.id+'/history',200);
+  const returnKey=randomUUID();
+  const returned=await call('POST',t07Path,201,a,retBody,returnKey);
+  assert.equal(returned.created,true);assert.ok(returned.mistakeId);
+  assert.equal(returned.provenance.setRevision,1);assert.equal(returned.provenance.attemptRevision,3);
+  assert.equal(returned.provenance.judgmentRevision,2);assert.equal(returned.provenance.catalogVersion,'v1');
+  assert.deepEqual(await call('POST',t07Path,201,a,retBody,returnKey),returned);
+  assert.equal((await call('POST',t07Path,409,a,{...retBody,catalogVersion:'other'},returnKey)).code,'IDEMPOTENCY_CONFLICT');
+  let writer=new DatabaseSync(auth);
+  writer.prepare('UPDATE AccountMistake SET userNote=?,userWork=? WHERE id=? AND userId=?').run('合成笔记保留','人工修正保留',returned.mistakeId,a.id);
+  const firstRow=writer.prepare('SELECT * FROM AccountMistake WHERE id=?').get(returned.mistakeId);
+  const firstHistory=writer.prepare('SELECT * FROM AccountMistakeHistory WHERE mistakeId=?').all(returned.mistakeId);
+  assert.equal(firstHistory.length,1);assert.deepEqual(JSON.parse(firstHistory[0].snapshot).w5Provenance,returned.provenance);
+  writer.close();
+  const repeats=await Promise.all([call('POST',t07Path,200,a,retBody),call('POST',t07Path,200,a,retBody)]);
+  assert.ok(repeats.every(x=>x.mistakeId===returned.mistakeId&&!x.created));
+  writer=new DatabaseSync(auth,{readOnly:true});
+  assert.deepEqual(writer.prepare('SELECT * FROM AccountMistake WHERE id=?').get(returned.mistakeId),firstRow);
+  assert.deepEqual(writer.prepare('SELECT * FROM AccountMistakeHistory WHERE mistakeId=?').all(returned.mistakeId),firstHistory);
+  assert.equal(writer.prepare('SELECT count(*) n FROM AccountMistake WHERE userId=?').get(a.id).n,2);
+  assert.equal(writer.prepare('SELECT count(*) n FROM AccountMistake WHERE userId=?').get(b.id).n,0);
+  assert.equal(writer.prepare('PRAGMA integrity_check').get().integrity_check,'ok');writer.close();
+  assert.deepEqual(await call('GET',path+'attempts/'+start.id+'/history',200),dataBefore);
+  const projection=await call('POST',path+'sets',201,a,mistakeBody);
+  assert.ok(projection.items.some(item=>item.source.id===returned.mistakeId));
+  assert.equal((await call('POST',path+'sets',409,b,mistakeBody)).code,'NO_ELIGIBLE_QUESTIONS');
+  assert.equal(createHash('sha256').update(readFileSync(knowledge)).digest('hex'),knowledgeBefore);
+  const change=await call('POST',path+'attempts/'+start.id+'/judgments',201,a,{expectedRevision:2,itemId:gradeItem.id,outcome:'CORRECT',rationale:'合成改判',referenceRevision:gradeRefRev});
+  assert.equal((await call('POST',t07Path,409,a,{...retBody,judgmentRevision:change.revision})).code,'MISTAKE_NOT_ELIGIBLE');
+  const unknown=await call('POST',path+'attempts/'+start.id+'/judgments',201,a,{expectedRevision:3,itemId:gradeItem.id,outcome:'UNDETERMINED',rationale:'合成待定',referenceRevision:gradeRefRev});
+  assert.equal((await call('POST',t07Path,409,a,{...retBody,judgmentRevision:unknown.revision})).code,'MISTAKE_NOT_ELIGIBLE');
+  console.log('PASS T07 manual INCORRECT only, CAS, auth/isolation, immutable history, catalog scope, concurrent source dedupe, W3 projection/W4 DB unchanged');
+  console.log('W5_T07_HTTP_PASS');
+  }
+  if(process.env.W5_T07_ONLY==='1'){
+    assert.equal(createHash('sha256').update(readFileSync(auth)).digest('hex'),authBefore,'auth DB unchanged before T07');
+    await verifyT07();
+    console.log('W5_T07_ONLY_HTTP_PASS requests='+requests);
+  } else {
   const scope={subjectId:'math',catalogVersion:'v1',nodeIds:[],limit:20};
   const exportBase={title:'W5 A4 合成验收',scope,sections:['mistake','answer'],layout:'FOLLOW_QUESTION',setId:set.id,setRevision:1,attemptId:start.id};
   const preview=await call('POST',path+'export-preview',200,a,exportBase);
@@ -193,7 +245,9 @@ try{
   assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('User','AccountMistake','knowledge_system')").get().n,0);
   const after=createHash('sha256').update(readFileSync(auth)).digest('hex');assert.equal(after,authBefore,'auth database bytes unchanged by W5');
   console.log('PASS W5 schema v2, SQLite integrity/foreign keys, W2 auth DB unchanged');
+  await verifyT07();
   console.log('W5_NEXT_PRACTICE_HTTP_PASS requests='+requests);
+  }
 }catch(error){console.error('W5_NEXT_PRACTICE_HTTP_FAIL',error?.stack??String(error));process.exitCode=1;}
 finally{
   try{db?.close();if(server&&server.exitCode===null&&server.signalCode===null){server.kill();await Promise.race([new Promise(r=>server.once('exit',r)),delay(3000)]);}}catch{}

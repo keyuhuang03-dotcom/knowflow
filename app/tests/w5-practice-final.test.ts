@@ -135,6 +135,8 @@ test('T05 explicit AUTO/MANUAL grading, replay, immutable references and regrade
   assert.deepEqual(history.json.data.grades, [])
   assert.equal(history.json.data.gradingStates[0].status, 'AUTO_GRADED')
   assert.equal(history.json.data.gradingStates[0].outcome, 'INCORRECT')
+  const t07 = await call('owner-a', 'POST', `/attempts/${attemptId}/mistakes`, {itemId:q1.id,attemptRevision:3,judgmentRevision:1,subjectId:'math',catalogVersion:'v1',nodeIds:['node']})
+  assert.equal(t07.status,409); assert.equal(t07.json.error.code,'MISTAKE_NOT_ELIGIBLE', 'AUTO INCORRECT is not human-confirmed')
   const manual1 = await call('owner-a', 'POST', `/attempts/${attemptId}/judgments`, {
     expectedRevision: 0, itemId: q1.id, outcome: 'CORRECT', rationale: '人工核对答案键', referenceRevision: 1,
   })

@@ -7,9 +7,12 @@ const list = (items, minItems = 0) => ({ type: "array", items, minItems });
 const record = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const nullable = schema => ({ anyOf: [schema, { type: "null" }] });
 const schemas = {
-  Error: record({ error: record({ code: enumeration("INVALID_REQUEST", "SESSION_INVALID", "RESOURCE_NOT_FOUND", "NO_ELIGIBLE_QUESTIONS", "ASSET_RULES_UNAVAILABLE", "REVISION_CONFLICT", "IDEMPOTENCY_CONFLICT", "INVALID_STATE", "EXPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "FILE_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE", "LIVE_AI_NOT_ENABLED", "INCOMPLETE_REQUIRED_FIGURES"), message: text, requestId: text }) }),
+  Error: record({ error: record({ code: enumeration("INVALID_REQUEST", "SESSION_INVALID", "RESOURCE_NOT_FOUND", "NO_ELIGIBLE_QUESTIONS", "ASSET_RULES_UNAVAILABLE", "REVISION_CONFLICT", "IDEMPOTENCY_CONFLICT", "INVALID_STATE", "EXPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "FILE_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE", "LIVE_AI_NOT_ENABLED", "INCOMPLETE_REQUIRED_FIGURES", "MISTAKE_NOT_ELIGIBLE", "CATALOG_SCOPE_INVALID", "MISTAKE_HISTORY_RETAINED"), message: text, requestId: text }) }),
   Block: record({ kind: enumeration("text", "latex", "image"), value: text }),
   AssetRef: record({ kind: enumeration("mistake", "question-set", "understanding", "note"), id: text, revision: rev }),
+  MistakeReturn: record({ itemId: text, attemptRevision: rev, judgmentRevision: rev, subjectId: text, catalogVersion: text, nodeIds: { ...list(text, 1), maxItems: 3, uniqueItems: true } }),
+  MistakeReturnProvenance: record({ source: ref("AssetRef"), itemId: text, setId: text, setRevision: rev, attemptId: text, attemptRevision: rev, judgmentId: text, judgmentRevision: rev, referenceRevision: rev, subjectId: text, catalogVersion: text, nodeIds: list(text, 1) }),
+  MistakeReturnReceipt: record({ mistakeId: text, created: { type: "boolean" }, provenance: ref("MistakeReturnProvenance") }),
   Selection: record({ subjectId: text, catalogVersion: text, nodeIds: list(text), limit: { type: "integer", minimum: 1, maximum: 50 } }),
   Item: record({ id: text, blocks: list(ref("Block"), 1), source: ref("AssetRef"), referenceRevision: rev }),
   Set: { ...record({ id: text, revision: rev, title: text, items: list(ref("Item"), 1), deletedAt: nullable(text) }, ["id", "revision", "title", "items"]), description: "A revision is immutable. deletedAt is a logical tombstone; the latest deleted revision is omitted from normal lists and cannot start attempts." },
@@ -42,6 +45,7 @@ const endpoints = [
   ["/attempts/{id}/answers", "put", "savePracticeAnswers", "Save", "Attempt", 200],
   ["/attempts/{id}/submission", "post", "submitPracticeAttempt", "Transition", "Attempt", 200],
   ["/attempts/{id}/judgments", "post", "recordManualJudgment", "Judgment", "Grade", 201],
+  ["/attempts/{id}/mistakes", "post", "returnPracticeMistake", "MistakeReturn", "MistakeReturnReceipt", 201],
   ["/attempts/{id}/history", "get", "getAttemptHistory", null, "History", 200],
   ["/attempts/{id}/references", "post", "reviseReference", "RefEdit", "Reference", 201],
   ["/export-preview", "post", "previewA4Export", "Export", "Preview", 200],
@@ -123,6 +127,9 @@ for (const [path, method, operationId, input, output, status, errorCodes] of mat
 // Request schema name matches the DTO while retaining the already generated CAS shape.
 materialSchemas.ReviseMaterialJob = schemas.Transition;
 
+paths["/api/v1/practice/attempts/{id}/mistakes"].post.responses[200] = {
+  description: "Existing canonical mistake; no overwrite", content: media(record({ data: ref("MistakeReturnReceipt") }))
+};
 // Also preserve the already-shipped owner-scoped list facade in the generator.
 (paths["/api/v1/practice/sets"] ??= {}).get = {
   operationId: "listPracticeSets",

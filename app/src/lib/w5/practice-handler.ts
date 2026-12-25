@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import openapi from './practice-openapi.json'
+import type { MistakeReturnInput, MistakeReturnResult } from './mistake-return'
 
 type JsonSchema = {
   $ref?: string
@@ -29,7 +30,7 @@ const PRACTICE_OPERATIONS = new Set([
   'getPracticeAttempt', 'savePracticeAnswers', 'submitPracticeAttempt', 'recordManualJudgment',
   'getAttemptHistory', 'reviseReference', 'previewA4Export', 'requestA4Export',
   'getA4Export', 'retryA4Export', 'downloadA4Export', 'composePracticeSetFromMaterial',
-  'deletePracticeSet', 'addPracticeSetItems',
+  'deletePracticeSet', 'addPracticeSetItems', 'returnPracticeMistake',
 ])
 const routes = Object.entries(spec.paths).flatMap(([path, methods]) =>
   Object.entries(methods)
@@ -128,6 +129,8 @@ type PracticeInput = {
   materialSetId?: string
   materialSetRevision?: number
   questionIds?: string[]
+  attemptRevision?: number
+  judgmentRevision?: number
 }
 type Store = { get(key: string): unknown; set(key: string, value: unknown): void }
 type PracticeStores = Record<
@@ -151,6 +154,7 @@ export type PracticeHandlerDependencies = {
   transaction?: <T>(work: () => T) => T
   download?: (owner: string, id: string) => Buffer | undefined | null
   afterCreateExport?: () => void
+  returnMistake?: (input: MistakeReturnInput) => MistakeReturnResult
 }
 
 type MaterialQuestionLike = {
@@ -231,7 +235,7 @@ function mapMaterialQuestion(material: MaterialPracticeSnapshot, question: Mater
  */
 export function createPracticeHandler({
   stores, select, listPracticeSets = () => [], loadMaterialSet, resolveAttachment = () => false,
-  transaction = work => work(), download, afterCreateExport,
+  transaction = work => work(), download, afterCreateExport, returnMistake,
 }: PracticeHandlerDependencies) {
   const { sets, setHeads, attempts, exports, grades, operations, exportInputs, references } = stores
   const scope = (owner: string, id: string) => JSON.stringify([owner, id])
@@ -485,6 +489,29 @@ export function createPracticeHandler({
             }
             grades.set(historyKey, [...history, grade])
             reply = success(201, grade)
+            break
+          }
+          case 'returnPracticeMistake': {
+            if (!attempt) { reply = missing(); break }
+            if (attempt.status !== 'SUBMITTED') { reply = failure(409, 'INVALID_STATE'); break }
+            const item = attempt.items.find(x => x.id === input.itemId)
+            if (!item) { reply = missing(); break }
+            const grade = (grades.get(scope(owner, id + ':' + item.id)) as Grade[] | undefined)?.at(-1)
+            if (attempt.revision !== input.attemptRevision || (grade && grade.revision !== input.judgmentRevision)) {
+              reply = failure(409, 'REVISION_CONFLICT'); break
+            }
+            if (!grade || grade.outcome !== 'INCORRECT' || grade.submissionRevision !== attempt.revision ||
+              (grade.gradingMode && grade.gradingMode !== 'MANUAL')) {
+              reply = failure(409, 'MISTAKE_NOT_ELIGIBLE'); break
+            }
+            const nodes = input.nodeIds as string[]
+            if (nodes.length < 1 || nodes.length > 3 || new Set(nodes).size !== nodes.length) { reply = invalid(); break }
+            if (!returnMistake || !key || !fingerprint) { reply = failure(503, 'SERVICE_UNAVAILABLE'); break }
+            const result = returnMistake({ owner, requestKey: JSON.parse(key)[1], fingerprint,
+              scope: { subjectId: input.subjectId as string, catalogVersion: input.catalogVersion as string, nodeIds: nodes },
+              attemptId: id, attemptRevision: attempt.revision, setId: attempt.setId, setRevision: attempt.setRevision,
+              item, grade })
+            reply = result.ok ? success(result.data.created ? 201 : 200, result.data) : failure(result.status, result.code)
             break
           }
           case 'getAttemptHistory': {

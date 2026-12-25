@@ -7,6 +7,7 @@ import { getMaterialRuntime } from './material-runtime'
 import { openAuthority } from './sqlite-candidate.mjs'
 import { createPracticeHandler, type PracticeHandlerDependencies } from './practice-handler'
 import { authorizedExportImages, renderPdf } from './pdf-renderer.mjs'
+import { returnPracticeMistake } from './mistake-return'
 
 type Storage = ReturnType<typeof getMaterialRuntime>['storage']
 type PracticeStoreSet = PracticeHandlerDependencies['stores']
@@ -69,7 +70,8 @@ function absoluteW4Path() {
 function openRuntime(): PracticeRuntime {
   const material = getMaterialRuntime()
   const storage = material.storage as Storage
-  const authority = openAuthority(absoluteW3Path(), absoluteW4Path(), material.file) as unknown as PracticeAuthority
+  const w3Path = absoluteW3Path(), w4Path = absoluteW4Path()
+  const authority = openAuthority(w3Path, w4Path, material.file) as unknown as PracticeAuthority
   const db = storage.db as unknown as SqlDb
   const stores = storage.stores as unknown as PracticeStoreSet
   const transaction = storage.transaction as <T>(work: () => T) => T
@@ -207,6 +209,7 @@ function openRuntime(): PracticeRuntime {
     transaction,
     download,
     afterCreateExport: kick,
+    returnMistake: input => returnPracticeMistake(w3Path, w4Path, input),
   })
   const timer = setInterval(kick, 250)
   timer.unref?.()
