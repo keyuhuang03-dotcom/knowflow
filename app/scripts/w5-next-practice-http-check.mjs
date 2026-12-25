@@ -31,6 +31,9 @@ try{
   accountDb.prepare("INSERT INTO AccountMistake(id,userId,subjectId,title,content,updatedAt) VALUES(?,?,'math',?,?,CURRENT_TIMESTAMP)").run(authorityMistakeId,accounts[0].id,'合成权威错题：连续性','求 f(x) 在 x=0 处的连续性类型。');
   accountDb.prepare("INSERT INTO AccountMistakeNode(mistakeId,nodeId) VALUES(?, 'math-continuity')").run(authorityMistakeId);
   accountDb.prepare("INSERT INTO AccountMistakeConfirmation(userId,actionId,requestHash,mistakeId) VALUES(?, 'w5-authority-confirm-fixture', 'synthetic-confirmed', ?)").run(accounts[0].id,authorityMistakeId);
+  const w3AttachmentId='w3-local-attachment-fixture';
+  const w3AttachmentBytes=fixture('retryOnce').bytes;
+  accountDb.prepare("INSERT INTO Attachment(id,userId,storageKey,mimeType,byteSize,sha256,state,createdAt,updatedAt) VALUES(?,?,?,?,?,?,'READY',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").run(w3AttachmentId,accounts[0].id,'w3-local-attachment-fixture','image/png',w3AttachmentBytes.length,createHash('sha256').update(w3AttachmentBytes).digest('hex'));
   accountDb.close();
   const w4=new DatabaseSync(knowledge);
   w4.exec(`CREATE TABLE knowledge_system(subject_id TEXT, is_active INTEGER, current_version_id TEXT);
@@ -40,6 +43,7 @@ try{
   w4.close();
   const socket=createServer();await new Promise((ok,bad)=>socket.listen(0,'127.0.0.1',ok).once('error',bad));const port=socket.address().port;await new Promise(ok=>socket.close(ok));
   mkdirSync(join(dir,'w2'));
+  writeFileSync(join(dir,'w2','w3-local-attachment-fixture'),w3AttachmentBytes);
   const browser=[process.env.W5_BROWSER,join(process.env.ProgramFiles??'','Google','Chrome','Application','chrome.exe'),join(process.env['ProgramFiles(x86)']??'','Microsoft','Edge','Application','msedge.exe')].find(x=>x&&existsSync(x));
   const env=Object.fromEntries(Object.entries(process.env).filter(([n])=>/^(path|home|tmp|temp|systemroot|windir|programfiles|programfiles\(x86\))$/i.test(n)));
   Object.assign(env,{DATABASE_URL:'file:'+auth,W2_AUTH_PROFILE:'integration',W2_PRIVATE_ATTACHMENT_ROOT:join(dir,'w2'),W3_PDF_PRIVATE_ROOT:join(dir,'pdf'),W4_KNOWLEDGE_DB_PATH:knowledge,W5_MATERIAL_DB_PATH:material,W5_BROWSER:browser??'',DEEPSEEK_API_KEY:'',MISTAKE_AI_API_KEY:'',NEXT_TELEMETRY_DISABLED:'1',HOSTNAME:'127.0.0.1',PORT:String(port)});
@@ -75,6 +79,25 @@ try{
   const supplement=await upload('ready');
   const fig=q.content.figures.find(f=>f.role==='REQUIRED');
   await call('POST',path+'material-jobs/'+job.id+'/questions/'+q.id+'/figures/'+fig.id+'/supplement',200,a,{expectedRevision:q.revision,attachmentId:supplement.id});
+  // Practice snapshot image blocks carry the owner-scoped material image id.
+  // The shared attachment content endpoint resolves it only for the owner;
+  // a real W2/W3 Attachment (seeded above) keeps precedence and still works.
+  const materialImageRes=await fetch(base+'attachments/'+supplement.id+'/content',{headers:{Authorization:'Bearer '+a.token},signal:AbortSignal.timeout(15000)});requests++;
+  assert.equal(materialImageRes.status,200);
+  assert.equal(materialImageRes.headers.get('content-type'),'image/png');
+  assert.equal(materialImageRes.headers.get('content-length'),String(fixture('ready').bytes.length));
+  assert.equal(materialImageRes.headers.get('cache-control'),'private, no-store');
+  assert.equal(materialImageRes.headers.get('x-content-type-options'),'nosniff');
+  assert.equal(materialImageRes.headers.get('etag'),'"sha256-'+fixture('ready').sha256+'"');
+  assert.deepEqual(Buffer.from(await materialImageRes.arrayBuffer()),fixture('ready').bytes);
+  assert.equal((await call('GET','attachments/'+supplement.id+'/content',404,b)).code,'RESOURCE_NOT_FOUND');
+  assert.equal((await call('GET','attachments/'+supplement.id+'/content',401,null)).code,'SESSION_INVALID');
+  assert.equal((await call('GET','attachments/'+supplement.id+'/content',401,a,undefined,randomUUID(),b.id)).code,'SESSION_INVALID');
+  const w3Res=await fetch(base+'attachments/'+w3AttachmentId+'/content',{headers:{Authorization:'Bearer '+a.token},signal:AbortSignal.timeout(15000)});requests++;
+  assert.equal(w3Res.status,200);
+  assert.deepEqual(Buffer.from(await w3Res.arrayBuffer()),w3AttachmentBytes);
+  assert.equal((await call('GET','attachments/'+w3AttachmentId+'/content',404,b)).code,'RESOURCE_NOT_FOUND');
+  console.log('PASS attachment compatibility: own material image 200/sha; cross-account, anonymous, wrong-observer 404/401; W3 attachment precedence');
   const current=await call('GET',path+'material-jobs/'+job.id,200);
   const materialKey=randomUUID(),materialBody={title:'W5 formal material mapping',jobId:job.id,expectedJobRevision:current.revision,questionIds:[complete.id,q.id]};
   const materialSet=await call('POST',path+'question-sets',201,a,materialBody,materialKey);
@@ -171,4 +194,8 @@ try{
   const after=createHash('sha256').update(readFileSync(auth)).digest('hex');assert.equal(after,authBefore,'auth database bytes unchanged by W5');
   console.log('PASS W5 schema v2, SQLite integrity/foreign keys, W2 auth DB unchanged');
   console.log('W5_NEXT_PRACTICE_HTTP_PASS requests='+requests);
-}finally{db?.close();if(server&&server.exitCode===null&&server.signalCode===null){server.kill();await new Promise(r=>server.once('exit',r));}rmSync(dir,{recursive:true,force:true});}
+}catch(error){console.error('W5_NEXT_PRACTICE_HTTP_FAIL',error?.stack??String(error));process.exitCode=1;}
+finally{
+  try{db?.close();if(server&&server.exitCode===null&&server.signalCode===null){server.kill();await Promise.race([new Promise(r=>server.once('exit',r)),delay(3000)]);}}catch{}
+  for(let i=0;i<10;i++){try{rmSync(dir,{recursive:true,force:true});break;}catch(error){if(i===9){console.error('W5_NEXT_PRACTICE_HTTP_CLEANUP',error?.code??'unknown');break;}await delay(250);}}
+}
