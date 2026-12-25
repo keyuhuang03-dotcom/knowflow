@@ -11,6 +11,7 @@
 - Compose 的 web/worker 共用 `knowflow-web:local`，Caddy 提供 HTTPS。3000 不映射到公网，外部端口为 80/443。
 - 持久目录 `/opt/kaoyan-workbench/data` 挂载到 `/data`：SQLite、uploads、mistake-skill、backups。
 - `deploy/app.env`、`deploy/Caddyfile` 属于服务器私有配置，不能随代码包覆盖。
+- 升级 W2 私有附件下载入口时，按 `deploy/Caddyfile.example` 将 `/api/v1/attachments/*/content` 排除出 Caddy 压缩规则。部署验收使用原始响应字节核对 `Content-Length`，同时验证 Bearer 与 Cookie 下载。现有服务器配置须由部署负责人更新。
 - 当前登录由应用保护页面/API/照片/导出，不是只依赖 Caddy Basic Auth。
 - 模板请求体上限：上传 26MiB、JSON 1MiB、登录 4KiB；应用还在解析前校验，有限流、并发及超时保护。
 

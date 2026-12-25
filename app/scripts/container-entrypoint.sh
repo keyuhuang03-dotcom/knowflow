@@ -6,7 +6,7 @@ case "${1:-web}" in
     node scripts/prepare-database.mjs
     node node_modules/prisma/build/index.js migrate deploy
     node --import tsx scripts/bootstrap.ts
-    exec node node_modules/next/dist/bin/next start --hostname 0.0.0.0 --port 3000
+    exec env HOSTNAME=0.0.0.0 PORT=3000 node scripts/start-web.mjs
     ;;
   worker) exec node --import tsx scripts/mistake-worker.ts ;;
   *) exec "$@" ;;
