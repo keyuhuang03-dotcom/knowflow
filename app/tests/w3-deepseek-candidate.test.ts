@@ -30,6 +30,9 @@ test("DeepSeek candidate: bound reservation, one request, structured result, no 
     assert.equal(init.redirect,"error");
     const body=JSON.parse(String(init.body));
     assert.equal(body.max_tokens,512); assert.equal(body.model,"deepseek-flash");
+    assert.deepEqual(body.thinking,{type:"disabled"});
+    assert.equal(body.messages[0].content[1].image_url.detail,"high");
+    assert.equal(body.tools[0].function.parameters.properties.questions.minItems,1);
     return Response.json(raw);
   };
   const result=await recognizeDeepSeekCandidate({...opt,transport});

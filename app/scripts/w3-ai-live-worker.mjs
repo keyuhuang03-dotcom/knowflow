@@ -65,11 +65,17 @@ const transport = (url, init) => fetch(url, init);
 let stopping = false;
 process.on('SIGTERM', () => { stopping = true; });
 process.on('SIGINT', () => { stopping = true; });
+// stdout is captured separately from stderr by the operator. The callback
+// payload is a closed, sanitized diagnostic produced by the worker pipeline.
+const reportDiagnostic = (diagnostic) => {
+  process.stdout.write('LIVE_AI_DIAGNOSTIC ' + JSON.stringify(diagnostic) + '\n');
+};
 try {
   do {
     let worked = false;
     try {
-      worked = await runLiveOne(db, { readAttachment, transport, apiKey: cfg.apiKey, authorize, timeoutMs: cfg.timeoutMs });
+      worked = await runLiveOne(db, { readAttachment, transport, apiKey: cfg.apiKey, authorize,
+        timeoutMs: cfg.timeoutMs, onDiagnostic: reportDiagnostic });
       if (worked) process.stdout.write('LIVE_AI_JOB_FINALIZED\n');
       else if (once && Date.now() >= cfg.expiresAt) {
         process.stdout.write('LIVE_AI_AUTHORIZATION_EXPIRED\n');

@@ -241,10 +241,11 @@ function failureCode(error, fallback) {
  * @param {any} db
  * @param {{readAttachment?: (row: any) => Promise<{bytes: Buffer, mimeType: string}>,
  *   transport?: (url: string, init: RequestInit) => Promise<Response>, apiKey?: string,
- *   authorize?: (row: any) => any, timeoutMs?: number, now?: () => number}} options
+ *   authorize?: (row: any) => any, timeoutMs?: number, now?: () => number,
+ *   onDiagnostic?: (diagnostic: Record<string, unknown>) => void}} options
  */
 export async function runLiveOne(db, { readAttachment, transport, apiKey, authorize,
-  timeoutMs = 15000, now = () => Date.now() } = {}) {
+  timeoutMs = 15000, now = () => Date.now(), onDiagnostic } = {}) {
   if (typeof readAttachment !== 'function' || typeof transport !== 'function' || typeof authorize !== 'function') {
     throw Error('LIVE_AI_WORKER_CONFIG_INVALID');
   }
@@ -273,6 +274,7 @@ export async function runLiveOne(db, { readAttachment, transport, apiKey, author
   let reservation = null;
   let result;
   let failure = 'AI_FAILED';
+  let diagnostic = null;
   const permit = { owner: row.owner, jobId: row.id, digest: row.digest, model: 'deepseek-flash',
     expiresAt: ticket.expiresAt, authorizationId: ticket.authorizationId, callCapMicros: ticket.callCapMicros };
   try {
@@ -304,11 +306,15 @@ export async function runLiveOne(db, { readAttachment, transport, apiKey, author
       transport });
   } catch (error) {
     failure = failureCode(error, reservation ? 'AI_TRANSPORT_FAILED' : 'AI_INPUT_INVALID');
+    diagnostic = { failure, jobId: row.id, ...(error?.diagnostic ?? { stage: 'worker-preflight' }) };
   }
-  tx(db, () => {
+  if (diagnostic && typeof onDiagnostic === 'function') {
+    try { onDiagnostic(diagnostic); } catch {}
+  }
+  const finalized = tx(db, () => {
     const stillOwned = db.prepare(`SELECT id FROM "AiLiveJob" WHERE owner=? AND id=? AND status='RUNNING' AND lease=? AND leaseUntil>?`)
       .get(row.owner, row.id, lease, now());
-    if (!stillOwned) return;
+    if (!stillOwned) return false;
     if (result) {
       const responseSha256 = createHash('sha256').update(JSON.stringify(result.raw)).digest('hex');
       if (reservation) db.prepare(`UPDATE "AiLiveSpend" SET state='SETTLED',usageInput=?,usageOutput=?,usageTotal=?,
@@ -325,8 +331,15 @@ export async function runLiveOne(db, { readAttachment, transport, apiKey, author
       db.prepare("UPDATE \"AiLiveJob\" SET status='FAILED',failure=?,lease=NULL,leaseUntil=NULL WHERE owner=? AND id=?")
         .run(failure, row.owner, row.id);
     }
+    return true;
   });
-  return true;
+  if (!finalized) {
+    // The lease expired while the paid request was in flight. The late
+    // response must not overwrite a newer state (or leave a zombie RUNNING
+    // row with a stale reservation): recover as an interrupted worker.
+    recoverExpiredLive(db, now());
+  }
+  return finalized;
 }
 
 export function spendView(db, owner, job) {
