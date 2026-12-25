@@ -5,13 +5,14 @@ const enumeration = (...values) => ({ type: "string", enum: values });
 const ref = name => ({ $ref: "#/components/schemas/" + name });
 const list = (items, minItems = 0) => ({ type: "array", items, minItems });
 const record = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
+const nullable = schema => ({ anyOf: [schema, { type: "null" }] });
 const schemas = {
   Error: record({ error: record({ code: enumeration("INVALID_REQUEST", "SESSION_INVALID", "RESOURCE_NOT_FOUND", "NO_ELIGIBLE_QUESTIONS", "ASSET_RULES_UNAVAILABLE", "REVISION_CONFLICT", "IDEMPOTENCY_CONFLICT", "INVALID_STATE", "EXPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "FILE_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE", "LIVE_AI_NOT_ENABLED", "INCOMPLETE_REQUIRED_FIGURES"), message: text, requestId: text }) }),
   Block: record({ kind: enumeration("text", "latex", "image"), value: text }),
   AssetRef: record({ kind: enumeration("mistake", "question-set", "understanding", "note"), id: text, revision: rev }),
   Selection: record({ subjectId: text, catalogVersion: text, nodeIds: list(text), limit: { type: "integer", minimum: 1, maximum: 50 } }),
   Item: record({ id: text, blocks: list(ref("Block"), 1), source: ref("AssetRef"), referenceRevision: rev }),
-  Set: record({ id: text, revision: rev, title: text, items: list(ref("Item"), 1) }),
+  Set: { ...record({ id: text, revision: rev, title: text, items: list(ref("Item"), 1), deletedAt: nullable(text) }, ["id", "revision", "title", "items"]), description: "A revision is immutable. deletedAt is a logical tombstone; the latest deleted revision is omitted from normal lists and cannot start attempts." },
   Attempt: record({ id: text, revision: rev, status: enumeration("IN_PROGRESS", "SUBMITTED"), setId: text, setRevision: rev, items: list(ref("Item"), 1), answers: list(ref("Answer")) }),
   Start: record({ setId: text, setRevision: rev }),
   EditSet: record({ expectedRevision: rev, title: text, itemIds: list(text, 1) }),
@@ -19,18 +20,23 @@ const schemas = {
   Save: record({ expectedRevision: rev, answers: list(ref("Answer")) }),
   Transition: record({ expectedRevision: rev }),
   Judgment: record({ expectedRevision: { type: "integer", minimum: 0 }, itemId: text, outcome: enumeration("CORRECT", "INCORRECT", "UNDETERMINED"), rationale: text, referenceRevision: rev }),
-  Grade: record({ id: text, attemptId: text, submissionRevision: rev, revision: rev, answer: ref("Answer"), referenceRevision: rev, outcome: enumeration("CORRECT", "INCORRECT", "UNDETERMINED"), rationale: text }),
-  Export: record({ title: text, scope: ref("Selection"), sections: list(enumeration("definition", "formula", "understanding", "note", "mistake", "cause", "answer"), 1), layout: enumeration("FOLLOW_QUESTION", "AT_END"), setId: text, setRevision: rev, attemptId: text }, ["title", "scope", "sections", "layout"]),
-  Preview: record({ title: text, layout: enumeration("FOLLOW_QUESTION", "AT_END"), items: list(ref("Item"), 1), references: list(ref("Reference")) }),
+  Grade: record({ id: text, attemptId: text, submissionRevision: rev, revision: rev, answer: ref("Answer"), referenceRevision: rev, outcome: enumeration("CORRECT", "INCORRECT", "UNDETERMINED"), rationale: text, gradingMode: enumeration("MANUAL"), supersedesGradeId: text }, ["id", "attemptId", "submissionRevision", "revision", "answer", "referenceRevision", "outcome", "rationale", "gradingMode"]),
+  AutoGrade: record({ id: text, attemptId: text, itemId: text, submissionRevision: rev, revision: rev, answer: ref("Answer"), referenceRevision: rev, outcome: enumeration("CORRECT", "INCORRECT"), gradingMode: enumeration("AUTO"), reason: enumeration("OBJECTIVE_OPTION_EXACT") }),
+  GradingState: record({ itemId: text, status: enumeration("AUTO_GRADED", "MANUAL_GRADED", "NEEDS_MANUAL"), outcome: nullable(enumeration("CORRECT", "INCORRECT", "UNDETERMINED")), gradingMode: nullable(enumeration("AUTO", "MANUAL")), referenceRevision: nullable(rev), manualOverridesAuto: { type: "boolean" } }),
+  ExportSource: { oneOf: [record({ kind: enumeration("authority"), scope: ref("Selection") }), record({ kind: enumeration("question-set"), setId: text, setRevision: rev, attemptId: text }, ["kind", "setId", "setRevision"])], description: "Authority selection or an immutable question-set snapshot. Supplying setId+setRevision selects the snapshot; scope alone selects live read-only authority assets. attemptId is only valid with that exact set/version." },
+  Export: { ...record({ title: text, scope: ref("Selection"), sections: list(enumeration("definition", "formula", "understanding", "note", "mistake", "cause", "answer"), 1), layout: enumeration("FOLLOW_QUESTION", "AT_END"), setId: text, setRevision: rev, attemptId: text }, ["title", "sections", "layout"]), description: "At least one of scope or setId+setRevision is required. Never invent a catalogVersion for snapshot exports. Schema-level source selection is enforced by the handler." },
+  Preview: record({ title: text, layout: enumeration("FOLLOW_QUESTION", "AT_END"), items: list(ref("Item"), 1), references: list(ref("Reference")), source: ref("ExportSource") }),
   RefEdit: record({ itemId: text, expectedRevision: rev, text }),
   Reference: record({ itemId: text, revision: rev, text }),
-  History: record({ attempt: ref("Attempt"), grades: list(ref("Grade")), references: list(ref("Reference")) }),
-  ExportJob: record({ id: text, status: enumeration("QUEUED", "RUNNING", "READY", "FAILED"), layout: enumeration("FOLLOW_QUESTION", "AT_END"), pageFormat: enumeration("A4_PORTRAIT"), revision: rev }, ["id", "status", "layout", "pageFormat"]),
+  History: record({ attempt: ref("Attempt"), grades: list(ref("Grade")), references: list(ref("Reference")), autoGrades: list(ref("AutoGrade")), gradingStates: list(ref("GradingState")) }),
+  ExportJob: record({ id: text, status: enumeration("QUEUED", "RUNNING", "READY", "FAILED"), layout: enumeration("FOLLOW_QUESTION", "AT_END"), pageFormat: enumeration("A4_PORTRAIT"), revision: rev, source: ref("ExportSource") }, ["id", "status", "layout", "pageFormat"]),
 };
 const endpoints = [
   ["/sets", "post", "composePracticeSet", "Selection", "Set", 201],
   ["/sets/{id}", "get", "getPracticeSet", null, "Set", 200],
   ["/sets/{id}", "put", "revisePracticeSet", "EditSet", "Set", 200],
+  ["/sets/{id}", "delete", "deletePracticeSet", "Transition", "Set", 200],
+  ["/sets/{id}/items", "post", "addPracticeSetItems", "ExtendSet", "Set", 200],
   ["/attempts", "post", "startPracticeAttempt", "Start", "Attempt", 201],
   ["/attempts/{id}", "get", "getPracticeAttempt", null, "Attempt", 200],
   ["/attempts/{id}/answers", "put", "savePracticeAnswers", "Save", "Attempt", 200],
@@ -57,7 +63,11 @@ for (const [path, method, operationId, input, output, status] of endpoints) {
     ...(input ? { requestBody: { required: true, content: media(ref(input)) } } : {}) };
 }
 // W5-B.T01/T02 material intake and formal question sets (same owner scope and /api/v1/practice prefix).
-const nullable = schema => ({ anyOf: [schema, { type: "null" }] });
+// ExtendSet deliberately uses immutable Material snapshot ids; it never mutates that source.
+schemas.ExtendSet = record({ expectedRevision: rev, materialSetId: text, materialSetRevision: rev, questionIds: { ...list(text, 1), maxItems: 100, uniqueItems: true } });
+// Existing compatibility facade used by the reviewed W5 practice flow. Keeping it in the
+// generator (not only in the checked-in artifact) makes the frozen route reproducible.
+schemas.ComposePracticeSetFromMaterial = record({ materialSetId: text, materialSetRevision: rev });
 const nonNegative = { type: "integer", minimum: 0 };
 const materialSchemas = {
   MaterialImage: record({ id: text, fileName: text, mimeType: enumeration("image/png", "image/jpeg", "image/webp"), byteSize: rev, sha256: text, createdAt: text }),
@@ -85,6 +95,7 @@ const materialSchemas = {
 };
 
 const materialEndpoints = [
+  ["/sets/from-material", "post", "composePracticeSetFromMaterial", "ComposePracticeSetFromMaterial", "Set", 201, [400, 401, 404, 409, 503]],
   ["/material-images", "post", "uploadMaterialImage", "UploadMaterialImage", "MaterialImage", 201, [400, 401, 413, 415, 503]],
   ["/material-images/{imageId}", "get", "getMaterialImage", null, "MaterialImage", 200, [400, 401, 404, 503]],
   ["/material-images/{imageId}/content", "get", "getMaterialImageContent", null, "IMAGE", 200, [400, 401, 404, 503]],
@@ -112,7 +123,14 @@ for (const [path, method, operationId, input, output, status, errorCodes] of mat
 // Request schema name matches the DTO while retaining the already generated CAS shape.
 materialSchemas.ReviseMaterialJob = schemas.Transition;
 
+// Also preserve the already-shipped owner-scoped list facade in the generator.
+(paths["/api/v1/practice/sets"] ??= {}).get = {
+  operationId: "listPracticeSets",
+  summary: "List the caller's latest non-deleted practice sets.",
+  responses: { 200: { description: "Latest practice-set revisions owned by the caller", content: media(record({ data: record({ items: list(ref("Set")) }) })) } },
+};
+
 writeFileSync(new URL("openapi.json", import.meta.url), JSON.stringify({
-  openapi: "3.1.0", info: { title: "KnowFlow W5 shared practice and material intake", version: "0.3.0-candidate" },
+  openapi: "3.1.0", info: { title: "KnowFlow W5 shared practice and material intake", version: "0.4.0-candidate" },
   security: [{ bearer: [] }], paths, components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } }, schemas: { ...schemas, ...materialSchemas } },
 }, null, 2) + "\n");

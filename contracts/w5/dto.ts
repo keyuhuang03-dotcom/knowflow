@@ -3,23 +3,31 @@ export type AssetRef = { kind: 'mistake' | 'question-set' | 'understanding' | 'n
 export type Block = { kind: 'text' | 'latex' | 'image'; value: string };
 export type Selection = { subjectId: string; catalogVersion: string; nodeIds: string[]; limit: number };
 export type Item = { id: string; blocks: Block[]; source: AssetRef; referenceRevision: Revision };
-export type QuestionSet = { id: string; revision: Revision; title: string; items: Item[] };
+export type QuestionSet = { id: string; revision: Revision; title: string; items: Item[]; deletedAt?: string };
 export type Start = { setId: string; setRevision: Revision };
 export type Answer = { itemId: string; text: string; attachmentIds: string[] };
 export type Attempt = Start & { id: string; revision: Revision; status: 'IN_PROGRESS' | 'SUBMITTED'; items: Item[]; answers: Answer[] };
 export type Transition = { expectedRevision: Revision };
 export type Save = Transition & { answers: Answer[] };
 export type EditSet = Transition & { title: string; itemIds: string[] };
+/** Append selected COMPLETE questions from an immutable formal Material set; duplicates are rejected. */
+export type ExtendSet = Transition & { materialSetId: string; materialSetRevision: Revision; questionIds: string[] };
 export type Outcome = 'CORRECT' | 'INCORRECT' | 'UNDETERMINED';
 export type Judgment = Transition & { itemId: string; outcome: Outcome; rationale: string; referenceRevision: Revision };
-export type Grade = { id: string; attemptId: string; submissionRevision: Revision; revision: Revision; answer: Answer; referenceRevision: Revision; outcome: Outcome; rationale: string };
+/** Human-written grade. Supersedes manual revisions only; AUTO history remains retained separately. */
+export type Grade = { id: string; attemptId: string; submissionRevision: Revision; revision: Revision; answer: Answer; referenceRevision: Revision; outcome: Outcome; rationale: string; gradingMode: 'MANUAL'; supersedesGradeId?: string };
+export type AutoGrade = { id: string; attemptId: string; itemId: string; submissionRevision: Revision; revision: Revision; answer: Answer; referenceRevision: Revision; outcome: 'CORRECT' | 'INCORRECT'; gradingMode: 'AUTO'; reason: 'OBJECTIVE_OPTION_EXACT' };
+export type GradingState = { itemId: string; status: 'AUTO_GRADED' | 'MANUAL_GRADED' | 'NEEDS_MANUAL'; outcome: Outcome | null; gradingMode: 'AUTO' | 'MANUAL' | null; referenceRevision: Revision | null; manualOverridesAuto: boolean };
 export type Layout = 'FOLLOW_QUESTION' | 'AT_END';
-export type ExportRequest = { title: string; scope: Selection; sections: ('definition' | 'formula' | 'understanding' | 'note' | 'mistake' | 'cause' | 'answer')[]; layout: Layout; setId?: string; setRevision?: Revision; attemptId?: string };
-export type ExportJob = { id: string; status: 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED'; layout: Layout; pageFormat: 'A4_PORTRAIT'; revision?: Revision };
+/** Supply scope for authority assets, or setId+setRevision for an immutable snapshot. Do not invent a catalogVersion for snapshots. */
+export type ExportRequest = { title: string; scope?: Selection; sections: ('definition' | 'formula' | 'understanding' | 'note' | 'mistake' | 'cause' | 'answer')[]; layout: Layout; setId?: string; setRevision?: Revision; attemptId?: string };
+export type ExportSource = { kind: 'authority'; scope: Selection } | { kind: 'question-set'; setId: string; setRevision: Revision; attemptId?: string };
+export type ExportJob = { id: string; status: 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED'; layout: Layout; pageFormat: 'A4_PORTRAIT'; revision?: Revision; source?: ExportSource };
 export type ReferenceEdit = Transition & { itemId: string; text: string };
 export type Reference = { itemId: string; revision: Revision; text: string };
-export type History = { attempt: Attempt; grades: Grade[]; references: Reference[] };
-export type ExportPreview = { title: string; layout: Layout; items: Item[]; references: Reference[] };
+/** grades=manual history; autoGrades=immutable automatic judgments; gradingStates=final materialized view. */
+export type History = { attempt: Attempt; grades: Grade[]; references: Reference[]; autoGrades: AutoGrade[]; gradingStates: GradingState[] };
+export type ExportPreview = { title: string; layout: Layout; items: Item[]; references: Reference[]; source: ExportSource };
 export type ErrorCode = 'INVALID_REQUEST' | 'SESSION_INVALID' | 'RESOURCE_NOT_FOUND' | 'NO_ELIGIBLE_QUESTIONS' | 'ASSET_RULES_UNAVAILABLE' | 'REVISION_CONFLICT' | 'IDEMPOTENCY_CONFLICT' | 'INVALID_STATE' | 'EXPORT_UNAVAILABLE' | 'SERVICE_UNAVAILABLE'
   | 'FILE_TOO_LARGE' | 'UNSUPPORTED_MEDIA_TYPE' | 'LIVE_AI_NOT_ENABLED' | 'INCOMPLETE_REQUIRED_FIGURES';
 export type ErrorResponse = { error: { code: ErrorCode; message: string; requestId: string } };

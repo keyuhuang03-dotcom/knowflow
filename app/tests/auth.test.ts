@@ -82,7 +82,7 @@ test("all business API and uploaded-file exports carry independent access guards
       const exportBlock = source.match(/export\s*\{([^}]+)\}/);
       assert.ok(exportBlock, p);
       const aliases = [...exportBlock[1].matchAll(/\b(\w+)\s+as\s+(GET|POST|PUT|PATCH|DELETE)\b/g)];
-      assert.deepEqual(aliases.map(m => m[2]).sort(), ["GET", "POST", "PUT"], p);
+      assert.deepEqual(aliases.map(m => m[2]).sort(), ["DELETE", "GET", "POST", "PUT"], p);
       for (const alias of aliases) assert.equal(alias[1], "handler", p);
       assert.doesNotMatch(source, /export\s+(?:async\s+function|function|const)\s+(?:GET|POST|PUT|PATCH|DELETE)\b/, p);
       continue;

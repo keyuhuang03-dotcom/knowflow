@@ -10,7 +10,7 @@ test('W5 Next material mount uses W2 account access and never synthetic W5 token
   const adapter = read('../src/lib/w5/material-route.ts')
   assert.match(route, /withAccountAccess/)
   assert.match(route, /handleMaterialRequest/)
-  assert.match(route, /export \{ handler as GET, handler as POST, handler as PUT \}/)
+  assert.match(route, /export \{ handler as GET, handler as POST, handler as PUT, handler as DELETE \}/)
   assert.match(runtime, /W5_MATERIAL_DB_PATH/)
   assert.doesNotMatch(route + runtime + adapter, /W5_MATERIAL_SYNTHETIC_TOKENS|synthetic-owner|mock-alice|mock-bob/)
   assert.match(adapter, /material-images/)

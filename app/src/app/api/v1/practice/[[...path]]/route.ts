@@ -33,4 +33,4 @@ async function owned(request: Request, userId: string, context: RouteContext) {
 }
 
 const handler = withAccountAccess<[RouteContext]>(invalidSession, owned)
-export { handler as GET, handler as POST, handler as PUT }
+export { handler as GET, handler as POST, handler as PUT, handler as DELETE }

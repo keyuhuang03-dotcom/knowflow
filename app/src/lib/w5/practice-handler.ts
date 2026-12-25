@@ -29,6 +29,7 @@ const PRACTICE_OPERATIONS = new Set([
   'getPracticeAttempt', 'savePracticeAnswers', 'submitPracticeAttempt', 'recordManualJudgment',
   'getAttemptHistory', 'reviseReference', 'previewA4Export', 'requestA4Export',
   'getA4Export', 'retryA4Export', 'downloadA4Export', 'composePracticeSetFromMaterial',
+  'deletePracticeSet', 'addPracticeSetItems',
 ])
 const routes = Object.entries(spec.paths).flatMap(([path, methods]) =>
   Object.entries(methods)
@@ -74,21 +75,36 @@ function valid(value: unknown, schema: JsonSchema): boolean {
 type Block = { kind: 'text' | 'latex' | 'image'; value: string }
 type AssetRef = { kind: string; id: string; revision: number }
 type Item = { id: string; blocks: Block[]; source: AssetRef; referenceRevision: number }
-type PracticeSet = { id: string; revision: number; title: string; items: Item[] }
+type PracticeSet = { id: string; revision: number; title: string; items: Item[]; deletedAt?: string }
 type Answer = { itemId: string; text: string; attachmentIds: string[] }
 type Attempt = {
   id: string; revision: number; status: 'IN_PROGRESS' | 'SUBMITTED'
   setId: string; setRevision: number; items: Item[]; answers: Answer[]
+  autoGrades?: AutoGrade[]
 }
 type Reference = { itemId: string; revision: number; text: string }
 type Grade = {
   id: string; attemptId: string; submissionRevision: number; revision: number
   answer: Answer; referenceRevision: number; outcome: string; rationale: string
+  gradingMode: 'MANUAL'; supersedesGradeId?: string
+}
+type AutoGrade = {
+  id: string; attemptId: string; itemId: string; submissionRevision: number; revision: number
+  answer: Answer; referenceRevision: number; outcome: 'CORRECT' | 'INCORRECT'
+  gradingMode: 'AUTO'; reason: 'OBJECTIVE_OPTION_EXACT'
+}
+type GradingState = {
+  itemId: string; status: 'AUTO_GRADED' | 'MANUAL_GRADED' | 'NEEDS_MANUAL'
+  outcome: string | null; gradingMode: 'AUTO' | 'MANUAL' | null
+  referenceRevision: number | null; manualOverridesAuto: boolean
 }
 type ExportJob = {
   id: string; status: 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED'
-  layout: string; pageFormat: string; revision?: number
+  layout: string; pageFormat: string; revision?: number; source?: ExportSource
 }
+type ExportSource =
+  | { kind: 'authority'; scope: { subjectId: string; catalogVersion: string; nodeIds: string[]; limit: number } }
+  | { kind: 'question-set'; setId: string; setRevision: number; attemptId?: string }
 type PracticeInput = {
   subjectId?: string
   catalogVersion?: string
@@ -111,6 +127,7 @@ type PracticeInput = {
   attemptId?: string
   materialSetId?: string
   materialSetRevision?: number
+  questionIds?: string[]
 }
 type Store = { get(key: string): unknown; set(key: string, value: unknown): void }
 type PracticeStores = Record<
@@ -153,6 +170,60 @@ export type MaterialPracticeSnapshot = {
   items: MaterialQuestionLike[]
 }
 
+/** Only an exact option-label answer can be graded without a human. All other shapes stay manual. */
+function autoVerdict(item: Item, answer: Answer, referenceText: string): boolean | null {
+  if (!answer.text.trim() || /[\r\n]/.test(answer.text)) return null
+  const labels = item.blocks.flatMap(block => {
+    if (block.kind !== 'text') return []
+    const match = /^\s*([A-H])[.、．)]\s+/.exec(block.value)
+    return match ? [match[1]] : []
+  })
+  if (!labels.length || new Set(labels).size !== labels.length) return null
+  const normalize = (value: string) => {
+    const compact = value.trim().toUpperCase().replace(/[\s,，、;；]/g, '')
+    if (!compact || !/^[A-H]+$/.test(compact)) return null
+    const unique = [...new Set(compact.split(''))].sort()
+    return unique.every(label => labels.includes(label)) ? unique.join('') : null
+  }
+  const expected = normalize(referenceText)
+  const actual = normalize(answer.text)
+  return expected === null || actual === null ? null : expected === actual
+}
+
+function mapMaterialQuestion(material: MaterialPracticeSnapshot, question: MaterialQuestionLike):
+  { item?: Item; seed?: { itemId: string; text: string }; error?: Reply } {
+  if (!question || typeof question.id !== 'string' || !question.id || question.status !== 'COMPLETE' || !question.content) {
+    return { error: failure(409, 'INCOMPLETE_REQUIRED_FIGURES') }
+  }
+  const content = question.content
+  const stem = Array.isArray(content.stem) ? content.stem : []
+  const options = Array.isArray(content.options) ? content.options : []
+  const figures = Array.isArray(content.figures) ? content.figures : []
+  if (!stem.length || stem.some(block => !block || !['text', 'latex'].includes(block.kind) || typeof block.value !== 'string')) {
+    return { error: failure(409, 'INVALID_STATE') }
+  }
+  if (figures.some(figure => figure.role === 'REQUIRED' && !(figure.status === 'PRESENT' && figure.attachmentId))) {
+    return { error: failure(409, 'INCOMPLETE_REQUIRED_FIGURES') }
+  }
+  const blocks: Block[] = []
+  for (const block of stem) blocks.push({ kind: block.kind as 'text' | 'latex', value: block.value })
+  for (const option of options) blocks.push({ kind: 'text', value: `${option.label}. ${option.text}` })
+  for (const figure of figures) {
+    if (figure.status === 'PRESENT' && figure.attachmentId) blocks.push({ kind: 'image', value: figure.attachmentId })
+    else blocks.push({ kind: 'text', value: `[可选题图未提供：${figure.caption || figure.id}]` })
+  }
+  const answer = content.answer
+  return {
+    item: {
+      id: question.id, blocks,
+      source: { kind: 'question-set', id: material.id, revision: material.revision },
+      referenceRevision: 1,
+    },
+    ...(answer?.status === 'PRESENT' && typeof answer.text === 'string' && answer.text.trim()
+      ? { seed: { itemId: question.id, text: answer.text } } : {}),
+  }
+}
+
 /**
  * Web Request/Response adapter for the PR #14 practice contract. The service
  * and storage are the same SQLite candidate snapshot; the W2 account guard
@@ -181,6 +252,10 @@ export function createPracticeHandler({
     if (!route) return send(missing())
     const id = route.pattern.exec(url.pathname)?.[1] ?? ''
     const op = route.operation.operationId
+    const revisionParam = url.searchParams.get('revision')
+    if (op === 'getPracticeSet' && revisionParam !== null &&
+      (!/^[1-9]\d*$/.test(revisionParam) || !Number.isSafeInteger(Number(revisionParam)))) return send(invalid())
+    const requestedRevision = revisionParam === null ? undefined : Number(revisionParam)
     let input: PracticeInput = {}
     let key: string | undefined
     let fingerprint: string | undefined
@@ -207,13 +282,13 @@ export function createPracticeHandler({
         if (existing) {
           return existing.fingerprint === fingerprint ? existing.reply as Reply : failure(409, 'IDEMPOTENCY_CONFLICT')
         }
-        const set = getSet(owner, id, setHeads.get(scope(owner, id)) as number)
+        const set = getSet(owner, id, requestedRevision ?? setHeads.get(scope(owner, id)) as number)
         const attempt = attempts.get(scope(owner, id)) as Attempt | undefined
         const exportJob = exports.get(scope(owner, id)) as ExportJob | undefined
         let reply: Reply
         switch (op) {
           case 'listPracticeSets':
-            reply = success(200, { items: listPracticeSets(owner) })
+            reply = success(200, { items: listPracticeSets(owner).filter(item => !item.deletedAt) })
             break
           case 'composePracticeSet': {
             const items = select(owner, input)
@@ -238,33 +313,10 @@ export function createPracticeHandler({
                 blocked = failure(409, 'INVALID_STATE'); break
               }
               seen.add(question.id)
-              if (question.status !== 'COMPLETE' || !question.content) { blocked = failure(409, 'INCOMPLETE_REQUIRED_FIGURES'); break }
-              const content = question.content
-              const stem = Array.isArray(content.stem) ? content.stem : []
-              const options = Array.isArray(content.options) ? content.options : []
-              const figures = Array.isArray(content.figures) ? content.figures : []
-              if (!stem.length || stem.some(block => !block || !['text', 'latex'].includes(block.kind) || typeof block.value !== 'string')) {
-                blocked = failure(409, 'INVALID_STATE'); break
-              }
-              if (figures.some(figure => figure.role === 'REQUIRED' && !(figure.status === 'PRESENT' && figure.attachmentId))) {
-                blocked = failure(409, 'INCOMPLETE_REQUIRED_FIGURES'); break
-              }
-              const blocks: Block[] = []
-              for (const block of stem) blocks.push({ kind: block.kind as 'text' | 'latex', value: block.value })
-              for (const option of options) blocks.push({ kind: 'text', value: `${option.label}. ${option.text}` })
-              for (const figure of figures) {
-                if (figure.status === 'PRESENT' && figure.attachmentId) blocks.push({ kind: 'image', value: figure.attachmentId })
-                else blocks.push({ kind: 'text', value: `[可选题图未提供：${figure.caption || figure.id}]` })
-              }
-              mappedItems.push({
-                id: question.id, blocks,
-                source: { kind: 'question-set', id: material.id, revision: material.revision },
-                referenceRevision: 1,
-              })
-              const answer = content.answer
-              if (answer?.status === 'PRESENT' && typeof answer.text === 'string' && answer.text.trim()) {
-                referenceSeeds.push({ itemId: question.id, text: answer.text })
-              }
+              const mapped = mapMaterialQuestion(material, question)
+              if (mapped.error) { blocked = mapped.error; break }
+              mappedItems.push(mapped.item as Item)
+              if (mapped.seed) referenceSeeds.push(mapped.seed)
             }
             if (blocked) { reply = blocked; break }
             const created: PracticeSet = { id: randomUUID(), revision: 1, title: material.title, items: mappedItems }
@@ -281,6 +333,7 @@ export function createPracticeHandler({
             break
           case 'revisePracticeSet': {
             if (!set) { reply = missing(); break }
+            if (set.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
             if (set.revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
             const items = new Map(set.items.map(item => [item.id, item]))
             const itemIds = input.itemIds as string[]
@@ -296,10 +349,60 @@ export function createPracticeHandler({
             reply = success(200, next)
             break
           }
+          case 'deletePracticeSet': {
+            if (!set) { reply = missing(); break }
+            if (set.revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            if (set.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
+            const deleted: PracticeSet = {
+              ...set, revision: set.revision + 1, deletedAt: new Date().toISOString(),
+            }
+            putSet(owner, deleted)
+            reply = success(200, deleted)
+            break
+          }
+          case 'addPracticeSetItems': {
+            if (!set) { reply = missing(); break }
+            if (set.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
+            if (set.revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            if (!loadMaterialSet || !/^[a-z0-9-]{1,64}$/i.test(input.materialSetId ?? '')) { reply = invalid(); break }
+            const material = loadMaterialSet(owner, input.materialSetId as string, input.materialSetRevision as number)
+            if (!material) { reply = missing(); break }
+            const questionIds = input.questionIds as string[]
+            const byId = new Map(material.items.map(question => [question.id, question]))
+            const existingIds = new Set(set.items.map(item => item.id))
+            if (new Set(questionIds).size !== questionIds.length ||
+              questionIds.some(questionId => existingIds.has(questionId) || !byId.has(questionId))) {
+              reply = invalid(); break
+            }
+            const additions: Item[] = []
+            const seeds: { itemId: string; text: string }[] = []
+            let blocked: Reply | undefined
+            for (const questionId of questionIds) {
+              const mapped = mapMaterialQuestion(material, byId.get(questionId) as MaterialQuestionLike)
+              if (mapped.error) { blocked = mapped.error; break }
+              additions.push(mapped.item as Item)
+              if (mapped.seed) seeds.push(mapped.seed)
+            }
+            if (blocked) { reply = blocked; break }
+            const extended: PracticeSet = {
+              ...set, revision: set.revision + 1, items: [...set.items, ...additions],
+            }
+            putSet(owner, extended)
+            for (const seed of seeds) {
+              references.set(scope(owner, `material-seed:${extended.id}:${seed.itemId}`),
+                { itemId: seed.itemId, revision: 1, text: seed.text } satisfies Reference)
+            }
+            reply = success(200, extended)
+            break
+          }
           case 'startPracticeAttempt': {
-            if (!setHeads.get(scope(owner, input.setId as string))) { reply = missing(); break }
+            const headRevision = setHeads.get(scope(owner, input.setId as string))
+            if (!headRevision) { reply = missing(); break }
+            const head = getSet(owner, input.setId as string, headRevision as number)
+            if (head?.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
             const source = getSet(owner, input.setId as string, input.setRevision as number)
             if (!source) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            if (source.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
             const created: Attempt = {
               id: randomUUID(), setId: input.setId as string, setRevision: input.setRevision as number,
               revision: 1, status: 'IN_PROGRESS', items: structuredClone(source.items), answers: [],
@@ -326,9 +429,32 @@ export function createPracticeHandler({
               reply = invalid()
               break
             }
-            const next: Attempt = {
-              ...attempt, revision: attempt.revision + 1,
-              ...(input.answers ? { answers: input.answers } : { status: 'SUBMITTED' as const }),
+            const advancing: Attempt = { ...attempt, revision: attempt.revision + 1 }
+            let next: Attempt
+            if (op === 'savePracticeAnswers') {
+              next = { ...advancing, answers: input.answers as Answer[] }
+            } else {
+              // Submission, answer snapshot and deterministic grading share this SQLite transaction.
+              // Only exact option-label answers are automatic; everything else stays NEEDS_MANUAL.
+              const submitted = advancing.answers.map(answer => structuredClone(answer))
+              const autoGrades: AutoGrade[] = []
+              for (const item of attempt.items) {
+                const reference = (references.get(scope(owner, id + ':' + item.id)) as Reference[] | undefined)?.at(-1)
+                const answer = submitted.find(candidate => candidate.itemId === item.id)
+                if (!reference || !answer) continue
+                const verdict = autoVerdict(item, answer, reference.text)
+                if (verdict === null) continue
+                autoGrades.push({
+                  id: randomUUID(), attemptId: id, itemId: item.id, submissionRevision: advancing.revision,
+                  revision: (attempt.autoGrades?.filter(grade => grade.itemId === item.id).at(-1)?.revision ?? 0) + 1,
+                  answer: structuredClone(answer), referenceRevision: reference.revision, outcome: verdict ? 'CORRECT' : 'INCORRECT',
+                  gradingMode: 'AUTO', reason: 'OBJECTIVE_OPTION_EXACT',
+                })
+              }
+              next = {
+                ...advancing, status: 'SUBMITTED', answers: submitted,
+                autoGrades: [...(attempt.autoGrades ?? []), ...autoGrades],
+              }
             }
             attempts.set(scope(owner, id), next)
             reply = success(200, next)
@@ -354,6 +480,8 @@ export function createPracticeHandler({
                 { itemId: item.id, text: '', attachmentIds: [] },
               referenceRevision: input.referenceRevision as number, outcome: input.outcome as string,
               rationale: input.rationale as string,
+              gradingMode: 'MANUAL',
+              ...(history.at(-1) ? { supersedesGradeId: (history.at(-1) as Grade).id } : {}),
             }
             grades.set(historyKey, [...history, grade])
             reply = success(201, grade)
@@ -363,7 +491,32 @@ export function createPracticeHandler({
             if (!attempt) { reply = missing(); break }
             const history = <T,>(store: Store): T[] => attempt.items.flatMap(item =>
               (store.get(scope(owner, id + ':' + item.id)) as T[] | undefined) ?? [])
-            reply = success(200, { attempt, grades: history<Grade>(grades), references: history<Reference>(references) })
+            const autoGrades = attempt.autoGrades ?? []
+            const gradingStates: GradingState[] = attempt.items.map(item => {
+              const manual = ((grades.get(scope(owner, id + ':' + item.id)) as Grade[] | undefined) ?? []).at(-1)
+              const automatic = autoGrades.filter(grade => grade.itemId === item.id).at(-1)
+              if (manual) {
+                return {
+                  itemId: item.id, status: 'MANUAL_GRADED', outcome: manual.outcome, gradingMode: 'MANUAL',
+                  referenceRevision: manual.referenceRevision, manualOverridesAuto: Boolean(automatic),
+                }
+              }
+              if (automatic) {
+                return {
+                  itemId: item.id, status: 'AUTO_GRADED', outcome: automatic.outcome, gradingMode: 'AUTO',
+                  referenceRevision: automatic.referenceRevision, manualOverridesAuto: false,
+                }
+              }
+              return {
+                itemId: item.id, status: 'NEEDS_MANUAL', outcome: null, gradingMode: null,
+                referenceRevision: null, manualOverridesAuto: false,
+              }
+            })
+            reply = success(200, {
+              attempt,
+              grades: history<Grade>(grades).map(grade => ({ ...grade, gradingMode: grade.gradingMode ?? 'MANUAL' as const })),
+              references: history<Reference>(references), autoGrades, gradingStates,
+            })
             break
           }
           case 'reviseReference': {
@@ -383,6 +536,7 @@ export function createPracticeHandler({
           case 'previewA4Export':
           case 'requestA4Export': {
             if (Boolean(input.setId) !== Boolean(input.setRevision)) { reply = invalid(); break }
+            if (!input.setId && !input.scope) { reply = invalid(); break }
             if (input.setId && !setHeads.get(scope(owner, input.setId))) { reply = missing(); break }
             const source = input.setId ? getSet(owner, input.setId, input.setRevision as number) : undefined
             if (input.setId && !source) { reply = failure(409, 'REVISION_CONFLICT'); break }
@@ -395,7 +549,11 @@ export function createPracticeHandler({
               reply = failure(409, 'INVALID_STATE')
               break
             }
-            const items = source ? source.items : select(owner, input.scope ?? {})
+            const exportSource: ExportSource = source
+              ? { kind: 'question-set', setId: source.id, setRevision: source.revision,
+                  ...(submission ? { attemptId: submission.id } : {}) }
+              : { kind: 'authority', scope: input.scope as Extract<ExportSource, { kind: 'authority' }>['scope'] }
+            const items = source ? source.items : select(owner, input.scope as PracticeInput)
             if (!items) { reply = failure(503, 'ASSET_RULES_UNAVAILABLE'); break }
             if (!items.length) { reply = failure(409, 'NO_ELIGIBLE_QUESTIONS'); break }
             const exportReferences = submission && (input.sections ?? []).includes('answer') ? items.flatMap(item => {
@@ -403,11 +561,12 @@ export function createPracticeHandler({
               return current ? [current] : []
             }) : []
             if (op === 'previewA4Export') {
-              reply = success(200, { title: input.title, layout: input.layout, items, references: exportReferences })
+              reply = success(200, { title: input.title, layout: input.layout, items, references: exportReferences, source: exportSource })
               break
             }
             const created: ExportJob = {
               id: randomUUID(), status: 'QUEUED', layout: input.layout as string, pageFormat: 'A4_PORTRAIT',
+              source: exportSource,
             }
             exportInputs.set(scope(owner, created.id), { ...input, items, references: exportReferences })
             exports.set(scope(owner, created.id), created)

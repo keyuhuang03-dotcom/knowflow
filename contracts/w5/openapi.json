@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "KnowFlow W5 shared practice and material intake",
-    "version": "0.3.0-candidate"
+    "version": "0.4.0-candidate"
   },
   "security": [
     {
@@ -101,6 +101,44 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Selection"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listPracticeSets",
+        "summary": "List the caller's latest non-deleted practice sets.",
+        "responses": {
+          "200": {
+            "description": "Latest practice-set revisions owned by the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Set"
+                          },
+                          "minItems": 0
+                        }
+                      },
+                      "required": [
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
               }
             }
           }
@@ -292,6 +330,216 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/EditSet"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deletePracticeSet",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Set"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Transition"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/practice/sets/{id}/items": {
+      "post": {
+        "operationId": "addPracticeSetItems",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Set"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtendSet"
               }
             }
           }
@@ -1453,6 +1701,106 @@
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/practice/sets/from-material": {
+      "post": {
+        "operationId": "composePracticeSetFromMaterial",
+        "tags": [
+          "material-intake"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Set"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Candidate error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComposePracticeSetFromMaterial"
               }
             }
           }
@@ -2852,6 +3200,17 @@
               "$ref": "#/components/schemas/Item"
             },
             "minItems": 1
+          },
+          "deletedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2860,7 +3219,8 @@
           "title",
           "items"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "A revision is immutable. deletedAt is a logical tombstone; the latest deleted revision is omitted from normal lists and cannot start attempts."
       },
       "Attempt": {
         "type": "object",
@@ -3094,6 +3454,16 @@
           "rationale": {
             "type": "string",
             "minLength": 1
+          },
+          "gradingMode": {
+            "type": "string",
+            "enum": [
+              "MANUAL"
+            ]
+          },
+          "supersedesGradeId": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "required": [
@@ -3104,9 +3474,196 @@
           "answer",
           "referenceRevision",
           "outcome",
-          "rationale"
+          "rationale",
+          "gradingMode"
         ],
         "additionalProperties": false
+      },
+      "AutoGrade": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "attemptId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "itemId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "submissionRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "answer": {
+            "$ref": "#/components/schemas/Answer"
+          },
+          "referenceRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "CORRECT",
+              "INCORRECT"
+            ]
+          },
+          "gradingMode": {
+            "type": "string",
+            "enum": [
+              "AUTO"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "OBJECTIVE_OPTION_EXACT"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "attemptId",
+          "itemId",
+          "submissionRevision",
+          "revision",
+          "answer",
+          "referenceRevision",
+          "outcome",
+          "gradingMode",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "GradingState": {
+        "type": "object",
+        "properties": {
+          "itemId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "AUTO_GRADED",
+              "MANUAL_GRADED",
+              "NEEDS_MANUAL"
+            ]
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "CORRECT",
+                  "INCORRECT",
+                  "UNDETERMINED"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gradingMode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "AUTO",
+                  "MANUAL"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "referenceRevision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manualOverridesAuto": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "itemId",
+          "status",
+          "outcome",
+          "gradingMode",
+          "referenceRevision",
+          "manualOverridesAuto"
+        ],
+        "additionalProperties": false
+      },
+      "ExportSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "authority"
+                ]
+              },
+              "scope": {
+                "$ref": "#/components/schemas/Selection"
+              }
+            },
+            "required": [
+              "kind",
+              "scope"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "question-set"
+                ]
+              },
+              "setId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "setRevision": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "attemptId": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "kind",
+              "setId",
+              "setRevision"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "description": "Authority selection or an immutable question-set snapshot. Supplying setId+setRevision selects the snapshot; scope alone selects live read-only authority assets. attemptId is only valid with that exact set/version."
       },
       "Export": {
         "type": "object",
@@ -3156,11 +3713,11 @@
         },
         "required": [
           "title",
-          "scope",
           "sections",
           "layout"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "At least one of scope or setId+setRevision is required. Never invent a catalogVersion for snapshot exports. Schema-level source selection is enforced by the handler."
       },
       "Preview": {
         "type": "object",
@@ -3189,13 +3746,17 @@
               "$ref": "#/components/schemas/Reference"
             },
             "minItems": 0
+          },
+          "source": {
+            "$ref": "#/components/schemas/ExportSource"
           }
         },
         "required": [
           "title",
           "layout",
           "items",
-          "references"
+          "references",
+          "source"
         ],
         "additionalProperties": false
       },
@@ -3264,12 +3825,28 @@
               "$ref": "#/components/schemas/Reference"
             },
             "minItems": 0
+          },
+          "autoGrades": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutoGrade"
+            },
+            "minItems": 0
+          },
+          "gradingStates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GradingState"
+            },
+            "minItems": 0
           }
         },
         "required": [
           "attempt",
           "grades",
-          "references"
+          "references",
+          "autoGrades",
+          "gradingStates"
         ],
         "additionalProperties": false
       },
@@ -3305,6 +3882,9 @@
           "revision": {
             "type": "integer",
             "minimum": 1
+          },
+          "source": {
+            "$ref": "#/components/schemas/ExportSource"
           }
         },
         "required": [
@@ -3312,6 +3892,58 @@
           "status",
           "layout",
           "pageFormat"
+        ],
+        "additionalProperties": false
+      },
+      "ExtendSet": {
+        "type": "object",
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "materialSetId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "materialSetRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "questionIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "materialSetId",
+          "materialSetRevision",
+          "questionIds"
+        ],
+        "additionalProperties": false
+      },
+      "ComposePracticeSetFromMaterial": {
+        "type": "object",
+        "properties": {
+          "materialSetId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "materialSetRevision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "materialSetId",
+          "materialSetRevision"
         ],
         "additionalProperties": false
       },
