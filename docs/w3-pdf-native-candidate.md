@@ -55,3 +55,52 @@ Verify a text PDF, a scanned/mixed PDF, manual review/save/readback, timeout and
 retry with synthetic or authorized material. Remove the optional variable and
 restart the same worker for OCR-only rollback. Do not change W3/W4/W5 database
 paths, Caddy, W5 service, or AI mode; no formal migration is required.
+
+## Repository-owned local OCR candidate
+
+The worker can now use the repository-owned mixed extractor without relying on
+the external prototype to integrate Tesseract. This remains an explicit
+operator opt-in. Keep the existing external/archived extractor configuration
+and add the following absolute paths from the same release:
+
+```sh
+W3_PDF_NATIVE_EXTRACTOR=/absolute/app/scripts/w3-pdf-native-extractor.py
+W3_PDF_OCR_ADAPTER=/absolute/app/scripts/w3-pdf-tesseract-adapter.py
+W3_PDF_LOCAL_OCR_EXTRACTOR=/absolute/app/scripts/w3-pdf-local-ocr-extractor.py
+W3_OCR_LANG=eng+chi_sim
+```
+
+Requires PyMuPDF, Pillow, Tesseract and the configured traineddata files.
+The adapter verifies all requested languages exist before recognition; it
+does not silently accept a missing Chinese language model. The existing
+historical transcript fixture still uses the original extractor. For other
+PDFs, the local fallback keeps reliable native-text pages and OCRs ambiguous,
+raster or vector pages. It retains bounded full-page PNG evidence, keeps
+explicit answers separate from stems, blocks page coverage gaps, and marks
+all candidates PARTIAL / HUMAN_REVIEW_REQUIRED. It does not reconstruct
+arbitrary formula layout, infer detached answers, or guarantee exhaustive
+question detection. The real OCR child has a 30-second per-invocation limit;
+the existing 120-second job deadline remains in force. Termination of a
+Tesseract descendant immediately upon Python termination is not claimed.
+
+Isolated real regression (no paid AI, no cloud state, no migrations),
+using generated native/scan/mixed PDFs and the real Worker and PDF route
+handlers with synthetic account guards:
+
+```sh
+W3_OCR_LANG=eng node scripts/w3-pdf-local-ocr-check.mjs /absolute/python
+W3_OCR_LANG=eng+chi_sim W3_OCR_CHECK_ZH=1 W3_OCR_CHECK_ZH_FONT=/absolute/NotoSansCJK-Regular.ttc node scripts/w3-pdf-local-ocr-check.mjs /absolute/python
+```
+
+The checks cover manual correction/confirmation, idempotent save, evidence
+bytes and owner isolation, unreadable documents, missing language data and
+retry. Actual Staging deployment and Android device acceptance remain
+separate. Leaving the new opt-in unset preserves the existing behavior.
+
+Local verification: both English and Chinese generated fixtures passed with Node
+24, PyMuPDF 1.26.6, Pillow 13.0.0 and Tesseract 5.5.0. The Chinese model was
+obtained from the official tessdata_fast revision
+`87416418657359cb625c412a48b6e1d6d41c29bd` (chi_sim.traineddata SHA-256
+`a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730`);
+model files and generated PDFs are not committed. This is narrow printed
+synthetic sample evidence, not general exam accuracy or handwriting evidence.

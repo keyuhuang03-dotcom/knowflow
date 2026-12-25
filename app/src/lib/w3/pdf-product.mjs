@@ -338,8 +338,8 @@ function solutionDerivation(solution) {
 
 // Test callers may shorten the process deadline; the worker entry point keeps
 // the production limit. Never expose these options through HTTP or user input.
-/** @param {string} [nativeExtractor] @param {string} [ocrAdapter] */
-export async function runPdfJob(db,root,python,extractor,ocrEvidence,timeoutMs = 120000, nativeExtractor = undefined, ocrAdapter = undefined) {
+/** @param {string} [nativeExtractor] @param {string} [ocrAdapter] @param {string} [localOcrExtractor] */
+export async function runPdfJob(db,root,python,extractor,ocrEvidence,timeoutMs = 120000, nativeExtractor = undefined, ocrAdapter = undefined, localOcrExtractor = undefined) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) {
     throw new RangeError('Invalid PDF extraction timeout');
   }
@@ -406,7 +406,12 @@ export async function runPdfJob(db,root,python,extractor,ocrEvidence,timeoutMs =
       // adapter; OCR output is always an unreviewed candidate, never saved
       // truth and never a reason to bypass the existing job deadline.
       if (ocrEvidence && source.hash === '07eaf3710bb569881f24406dabc484dc0b1b1e6fa6dadedd8bd439df7d94b341') args.push('--ocr-text-dir',ocrEvidence);
-      else if (ocrAdapter) args.push('--ocr-adapter',ocrAdapter);
+      else if (ocrAdapter) {
+        // Keep historical transcript replay on its existing extractor; use
+        // the repository-owned alternative only for an explicit local opt-in.
+        if (localOcrExtractor) args[0] = localOcrExtractor;
+        args.push('--ocr-adapter',ocrAdapter);
+      }
       result = await invoke(args,remaining());
     }
     const extracted = result.layout.questions;
