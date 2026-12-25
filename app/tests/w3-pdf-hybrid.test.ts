@@ -46,3 +46,29 @@ for (const mode of ["native", "native-failure", "invalid-result", "native-timeou
     }
   });
 }
+
+test("PDF hybrid: explicit live OCR adapter is opt-in and runs inside the existing job deadline", async () => {
+  const root = mkdtempSync(join(tmpdir(),"w3-pdf-ocr-adapter-"));
+  const db = pdfStore(root);
+  try {
+    const bytes = Buffer.from("%PDF-live-ocr-fixture");
+    writeFileSync(join(root,"source"),bytes);
+    db.prepare('INSERT INTO "User"("id") VALUES (?)').run("owner");
+    db.prepare("INSERT INTO PdfAsset VALUES (?,?,?,?,?,?)").run("source","owner","source","application/pdf","source",digest(bytes));
+    db.prepare("INSERT INTO PdfJob(id,owner,source,status) VALUES (?,?,?,'QUEUED')").run("job","owner","source");
+    const ocr = join(root,"ocr.cjs"), adapter = join(root,"ocr-adapter.py");
+    writeFileSync(adapter,"# fixture adapter; process is intentionally never executed\n");
+    writeFileSync(ocr,
+      "require('node:fs').writeFileSync(" + JSON.stringify(join(root,"ocr-args.json")) + ",JSON.stringify(process.argv.slice(2)));\n" +
+      resultScript("real ocr candidate",false));
+    assert.equal(await runPdfJob(db,root,process.execPath,ocr,undefined,3000,undefined,adapter),true);
+    const row = db.prepare("SELECT * FROM PdfJob WHERE id='job'").get();
+    assert.equal(row.status,"PARTIAL",row.failure);
+    assert.equal(JSON.parse(row.draft).questions[0].stem[0].text,"real ocr candidate");
+    assert.deepEqual(JSON.parse((await import("node:fs")).readFileSync(join(root,"ocr-args.json"),"utf8")).slice(-2),
+      ["--ocr-adapter",adapter]);
+  } finally {
+    db.close();
+    rmSync(root,{recursive:true,force:true});
+  }
+});
