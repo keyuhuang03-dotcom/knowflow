@@ -1,0 +1,9 @@
+{
+  "subjectId": "synthetic-math",
+  "catalogVersion": "v1",
+  "questions": [
+    {"owner":"alice","confirmed":true,"nodes":["limits"],"item":{"id":"q1","blocks":[{"kind":"latex","value":"\\lim_{x\\to0} x"}],"source":{"kind":"mistake","id":"synthetic-a","revision":1},"referenceRevision":1}},
+    {"owner":"alice","confirmed":false,"nodes":["limits"],"item":{"id":"draft","blocks":[{"kind":"text","value":"Unconfirmed fixture"}],"source":{"kind":"mistake","id":"draft-a","revision":1},"referenceRevision":1}},
+    {"owner":"bob","confirmed":true,"nodes":["limits"],"item":{"id":"q2","blocks":[{"kind":"text","value":"Other account fixture"}],"source":{"kind":"mistake","id":"synthetic-b","revision":1},"referenceRevision":1}}
+  ]
+}

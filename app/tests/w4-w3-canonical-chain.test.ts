@@ -429,6 +429,30 @@ test("W3 confirmed mistakes are the single W4 mistake source, with owner isolati
     const replayCount = await prisma.$queryRaw<Array<{ n: bigint }>>`
       SELECT count(*) AS n FROM AccountMistake WHERE title = '历史留痕错题'`;
     assert.equal(Number(replayCount[0].n), 1);
+
+    // T07 creates exactly one canonical row; exercise the existing real W4
+    // graph route (including mapped subject key), W3 list and history adapters.
+    const { returnPracticeMistake } = await import("../src/lib/w5/mistake-return");
+    const returned = returnPracticeMistake(w3Path, w4Path, {
+      owner: owner.id, requestKey: "t07-canonical-graph-fixture", fingerprint: "t07-canonical-fixture",
+      scope: { subjectId: subject.id, catalogVersion: v2Id, nodeIds: [NODE_A] },
+      attemptId: "t07-attempt", attemptRevision: 3, setId: "t07-set", setRevision: 2,
+      item: { id: "t07-material-question", blocks: [{ kind: "text", value: "T07 合成题" }], source: { kind: "question-set", id: "material-set", revision: 1 }, referenceRevision: 1 },
+      grade: { id: "t07-judgment", revision: 1, referenceRevision: 1, outcome: "INCORRECT", rationale: "人工判错", answer: { itemId: "t07-material-question", text: "B", attachmentIds: [] } },
+    });
+    assert.ok(returned.ok, JSON.stringify(returned));
+    assert.equal(returned.data.created, true);
+    const liveT07 = ((await (await mistakes(owner)).json()) as Json[]).find(row => row.id === returned.data.mistakeId);
+    assert.ok(liveT07); assert.equal(liveT07.linksConfirmed, true);
+    const t07Graph = ((await (await graph(owner, graphPath)).json()) as Json).data;
+    assert.equal(t07Graph.totals.mistakes, afterDelete.totals.mistakes + 1);
+    assert.equal(t07Graph.nodes.find((node: Json) => node.id === NODE_A).mistakeCount, afterDelete.nodes.find((node: Json) => node.id === NODE_A).mistakeCount + 1);
+    const t07Other = ((await (await graph(other, graphPath)).json()) as Json).data;
+    assert.equal(t07Other.totals.mistakes, 1);
+    const t07History = await historyRoute.GET(make("GET", `/api/mistakes/${returned.data.mistakeId}/history`, bearer(owner.token)), { params: Promise.resolve({ id: returned.data.mistakeId }) });
+    assert.equal(t07History.status, 200);
+    assert.deepEqual(((await t07History.json()) as Json).history[0].snapshot.w5Provenance, returned.data.provenance);
+
   } finally {
     closeKnowledgeRuntime();
     await prisma.$disconnect();
