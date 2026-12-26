@@ -5588,7 +5588,7 @@
           "contentTypes"
         ],
         "additionalProperties": false,
-        "description": "Owner comes only from the session. nodeIds are distinct published W4 node IDs (1..32). assets are optional restrictive filters; omit either ID array or both to include all eligible linked assets. contentTypes output order is canonicalized by the server. answerPlacement defaults to AFTER_EACH_QUESTION and handwritingSpace defaults to false. Missing personal content produces warnings, not fabricated content. Ordinary W3 mistakes do not supply guessed answers."
+        "description": "Owner comes only from the session. nodeIds are distinct published W4 node IDs (1..32); output and sourceDigest use canonical catalog DFS order, not request array order. Personal assets are never implicit: selecting NOTES requires explicit non-empty assets.noteIds and selecting MISTAKES requires explicit non-empty assets.mistakeIds. Omit assets only when neither personal content type is selected; IDs must belong to the caller and be linked to at least one selected node. Unselected linked assets never enter the sheet, and selecting fewer than all linked assets is allowed. contentTypes output order is canonicalized by the server. answerPlacement defaults to AFTER_EACH_QUESTION and handwritingSpace defaults to false. Missing personal content produces warnings, not fabricated content. Ordinary W3 mistakes do not supply guessed answers."
       },
       "ReviewSheetPdfRequest": {
         "type": "object",
