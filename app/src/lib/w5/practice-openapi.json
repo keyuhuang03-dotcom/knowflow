@@ -4291,7 +4291,8 @@
           "mode": {
             "type": "string",
             "enum": [
-              "ARCHIVE_REPLAY"
+              "ARCHIVE_REPLAY",
+              "LIVE_AI"
             ]
           }
         },
@@ -4688,14 +4689,12 @@
           "mode": {
             "type": "string",
             "enum": [
-              "ARCHIVE_REPLAY"
+              "ARCHIVE_REPLAY",
+              "LIVE_AI"
             ]
           },
           "liveAiUsed": {
-            "type": "boolean",
-            "enum": [
-              false
-            ]
+            "type": "boolean"
           },
           "archive": {
             "anyOf": [
@@ -4706,6 +4705,24 @@
                 "type": "null"
               }
             ]
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "LIVE_DEEPSEEK"
+            ]
+          },
+          "provider": {
+            "type": "string",
+            "minLength": 1
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uncertainty": {
+            "type": "string",
+            "maxLength": 12000
           }
         },
         "required": [
@@ -4768,7 +4785,8 @@
           "mode": {
             "type": "string",
             "enum": [
-              "ARCHIVE_REPLAY"
+              "ARCHIVE_REPLAY",
+              "LIVE_AI"
             ]
           },
           "recognition": {

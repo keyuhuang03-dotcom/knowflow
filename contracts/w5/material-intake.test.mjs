@@ -343,7 +343,7 @@ test("T01 full replay failure leaves a retryable failed job and W3/W4 tables are
   assert.equal(job.questions.length, 0);
   const tables = ctx.candidate.storage.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map(row => row.name);
   assert.ok(tables.every(name => !/^(AccountMistake|knowledge_system|knowledge_version_node)$/.test(name)));
-  assert.equal(ctx.candidate.storage.db.prepare("PRAGMA user_version").get().user_version, 2);
+  assert.equal(ctx.candidate.storage.db.prepare("PRAGMA user_version").get().user_version, 3);
   assert.equal(ctx.candidate.storage.db.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
 });
 
@@ -375,7 +375,7 @@ test("W5 candidate migrates its own v1 SQLite in place without dropping legacy d
   legacy.prepare("INSERT INTO practice_document VALUES (?, ?, ?, ?)").run("sets", "synthetic-owner-a", "legacy-set", JSON.stringify({ id: "legacy-set", value: "retained" }));
   legacy.close();
   const upgraded = openPracticeDatabase(file);
-  assert.equal(upgraded.db.prepare("PRAGMA user_version").get().user_version, 2);
+  assert.equal(upgraded.db.prepare("PRAGMA user_version").get().user_version, 3);
   assert.equal(upgraded.db.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
   assert.deepEqual(upgraded.stores.sets.get(JSON.stringify(["synthetic-owner-a", "legacy-set"])), { id: "legacy-set", value: "retained" });
   assert.equal(upgraded.db.prepare("SELECT count(*) AS n FROM w5_material_image").get().n, 0);

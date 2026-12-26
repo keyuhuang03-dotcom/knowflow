@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_QUESTIONS_PER_JOB = 100;
-export const MATERIAL_MODES = Object.freeze(["ARCHIVE_REPLAY"]);
+export const MATERIAL_MODES = Object.freeze(["ARCHIVE_REPLAY", "LIVE_AI"]);
 export const MATERIAL_STATUSES = Object.freeze(["QUEUED", "PROCESSING", "PARTIAL", "READY", "FAILED", "ABANDONED"]);
 export const QUESTION_STATUSES = Object.freeze(["COMPLETE", "INCOMPLETE"]);
 export const ATTACHMENT_ROLES = Object.freeze(["REQUIRED", "OPTIONAL"]);
@@ -147,8 +147,22 @@ export function normalizeQuestionIds(value) {
   return [...value];
 }
 
+/**
+ * Live material AI is an explicit operator opt-in. It is accepted only when the
+ * server process was deliberately started with this exact mode; an unset or
+ * misspelled value fails closed and never changes archive replay behavior.
+ */
+export function materialLiveAiEnabled() {
+  return process.env.W5_MATERIAL_AI_MODE === "live-deepseek";
+}
+
 export function normalizedJobMode(value) {
-  if (value === "LIVE_AI") throw new AppError(400, "LIVE_AI_NOT_ENABLED", "实时付费AI未获预算授权；当前仅支持 ARCHIVE_REPLAY");
+  if (value === "LIVE_AI") {
+    if (!materialLiveAiEnabled()) {
+      throw new AppError(400, "LIVE_AI_NOT_ENABLED", "实时付费AI未获预算授权；当前仅支持 ARCHIVE_REPLAY");
+    }
+    return value;
+  }
   if (!MATERIAL_MODES.includes(value)) throw bad("mode 不合法");
   return value;
 }

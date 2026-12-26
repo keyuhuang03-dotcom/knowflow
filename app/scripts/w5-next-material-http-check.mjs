@@ -82,7 +82,7 @@ try{
  const ready=await waitJob(failed.id,'READY');assert.deepEqual(ready.attempts.map(x=>x.status),['FAILED','SUCCEEDED']);
  console.log('PASS failure/retry with same job and key');
  db=new DatabaseSync(material,{readOnly:true});
- assert.equal(db.prepare('PRAGMA application_id').get().application_id,0x4b465735);assert.equal(db.prepare('PRAGMA user_version').get().user_version,2);
+ assert.equal(db.prepare('PRAGMA application_id').get().application_id,0x4b465735);assert.equal(db.prepare('PRAGMA user_version').get().user_version,3);
  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
  assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);assert.ok(statSync(material).ino!==statSync(auth).ino);
  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('User','AccountMistake','knowledge_system')").get().n,0);

@@ -31,8 +31,8 @@
 
 - 所有路径仍位于 `/api/v1/practice`，会话账号是唯一所有者来源。`material-http-handler.mjs` 是候选 HTTP 适配层；`material-server.mjs` 只绑定回环地址并显式注入认证。它尚未挂入正式 Next 路由，也不替代生产 W2 认证、附件存储或权威题集库。
 - `POST material-images` 接收 `UploadMaterialImage { fileName, mimeType, contentBase64 }`，仅允许 PNG/JPEG/WebP、20 MiB 内；保留原始字节、SHA-256 与同账号私有读取。`GET material-images/{imageId}` 返回元数据，`GET .../content` 返回原始内容并校验同一账号。
-- `POST material-jobs { attachmentId, mode }` 创建稳定任务。当前唯一验收模式为 `ARCHIVE_REPLAY`，响应明确 `liveAiUsed:false` 和归档版本；`LIVE_AI` 未启用且不产生任务，不会静默改用实时模型或调用付费 AI。
-- `GET material-jobs/{jobId}` 返回 `QUEUED/PROCESSING/PARTIAL/READY/FAILED/ABANDONED`、失败原因、尝试历史、结构化题目及统计。`POST .../retry` 只接受 `FAILED` 且保留历史；`POST .../abandon` 只接受 `FAILED` 并保留原失败原因。Worker 用租约及 CAS 防止过期结果回写。
+- `POST material-jobs { attachmentId, mode }` 创建稳定任务。默认验收模式仍是 `ARCHIVE_REPLAY`，响应明确 `liveAiUsed:false` 和归档版本。`LIVE_AI` 是显式运营落项：仅当服务进程以 `W5_MATERIAL_AI_MODE=live-deepseek` 启动时才接受创建 `LIVE_AI` 任务（否则 400 `LIVE_AI_NOT_ENABLED` 且不产生任务）；创建只入队，不触发任何付费调用，且自动轮询的归档 Worker 永不认领 `LIVE_AI` 任务。实时调用必须由运维另起独立 Worker 并携带单任务授权票据，见仓库 `docs/w5-material-live-ai.md`。归档回放路径与该开关无关，不会静默改用实时模型。
+- `GET material-jobs/{jobId}` 返回 `QUEUED/PROCESSING/PARTIAL/READY/FAILED/ABANDONED`、失败原因、尝试历史、结构化题目及统计。`POST .../retry` 只接受 `FAILED` 且保留历史；`POST .../abandon` 只接受 `FAILED` 并保留原失败原因。Worker 用租约及 CAS 防止过期结果回写。`LIVE_AI` 任务任何失败都不自动重试，`retry` 固定返回 409 `INVALID_STATE`；只有真实 DeepSeek 版本才报告 `recognition.liveAiUsed:true` 及 `origin/provider/model/uncertainty`，且 `archive` 恒为 `null`。
 - 题目按稳定 `id + revision` 保存。`PUT .../questions/{questionId}` 提交完整题干、选项、答案、解析、插图角色及 `expectedRevision`；历史版本只追加。`POST .../figures/{figureId}/supplement` 只补同一账号上传的缺失必需图片，不改写旧版本。
 - 当前缺图规则：`PRESENT` 只能由服务端验证的真实附件推导；`REQUIRED` 缺失时任务为 `PARTIAL`、题目标记 `INCOMPLETE` 并带 `REQUIRED_FIGURE_MISSING`，阻断正式题集保存。`OPTIONAL` 缺失有独立标记但不阻断。缺少答案可标 `MISSING` 并提示复核，当前不阻断 `COMPLETE` 或正式保存；不得自行添加“必须收严/放松”的产品规则。
 - `POST question-sets { title, jobId, expectedJobRevision, questionIds }` 只允许保存同账号当前任务中已人工确认且完整的最新题目快照；`GET question-sets/{id}` 默认读最新版本并可按 `?revision=` 读取旧版本；`PUT` 以 `expectedRevision` 发布新不可变版本。已发布版本保留其题目、来源和修订引用。

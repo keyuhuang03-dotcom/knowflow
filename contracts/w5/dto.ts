@@ -35,7 +35,8 @@ export type Success<T> = { data: T };
 
 // W5-B.T01/T02 素材提题候选契约。所有路径仍位于 /api/v1/practice，归属人来自已认证会话。
 export type MaterialJobStatus = 'QUEUED' | 'PROCESSING' | 'PARTIAL' | 'READY' | 'FAILED' | 'ABANDONED';
-export type MaterialRecognitionMode = 'ARCHIVE_REPLAY';
+/** ARCHIVE_REPLAY is the default and only server-internal replay path. LIVE_AI is an operator opt-in. */
+export type MaterialRecognitionMode = 'ARCHIVE_REPLAY' | 'LIVE_AI';
 export type MaterialImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
 export type MaterialQuestionStatus = 'COMPLETE' | 'INCOMPLETE';
 export type MaterialFigureRole = 'REQUIRED' | 'OPTIONAL';
@@ -45,7 +46,12 @@ export type MaterialAttemptStatus = 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'LEA
 
 export type MaterialImage = { id: string; fileName: string; mimeType: MaterialImageMimeType; byteSize: number; sha256: string; createdAt: string };
 export type UploadMaterialImage = { fileName: string; mimeType: MaterialImageMimeType; contentBase64: string };
-/** `LIVE_AI` is deliberately absent from the accepted enum; attempts return LIVE_AI_NOT_ENABLED and create nothing. */
+/**
+ * `LIVE_AI` is accepted only when the server process was explicitly started with
+ * W5_MATERIAL_AI_MODE=live-deepseek. Otherwise it returns LIVE_AI_NOT_ENABLED and creates nothing.
+ * Creating a LIVE_AI job only queues it; the archive worker never claims it and no paid call is made
+ * until an operator runs the separate live worker with a one-job, one-call authorization ticket.
+ */
 export type CreateMaterialJob = { attachmentId: string; mode: MaterialRecognitionMode };
 
 export type MaterialBlock = { kind: 'text' | 'latex'; value: string };
@@ -80,9 +86,12 @@ export type MaterialJobSource = {
 export type MaterialJobFailure = { code: string; retryable: boolean; message: string };
 export type MaterialRecognition = {
   mode: MaterialRecognitionMode;
-  /** Always false in this candidate; replay results are not live AI output. */
-  liveAiUsed: false;
+  /** True only when an immutable version was produced by the LIVE_DEEPSEEK provider. Replay results are never live AI output. */
+  liveAiUsed: boolean;
+  /** Only present for ARCHIVE_REPLAY results. It is always null for LIVE_AI jobs. */
   archive: { archiveId: string; archiveVersion: string } | null;
+  /** Present only when liveAiUsed is true; describes the paid DeepSeek call that produced the preview. */
+  origin?: 'LIVE_DEEPSEEK'; provider?: string; model?: string; uncertainty?: string;
 };
 export type MaterialJob = {
   id: string; revision: number; status: MaterialJobStatus; mode: MaterialRecognitionMode;

@@ -238,7 +238,7 @@ try{
   console.log('PASS A4 preview/render/download private',exportJob.id,pdf.length,'bytes');
   db=new DatabaseSync(material,{readOnly:true});
   assert.equal(db.prepare('PRAGMA application_id').get().application_id,0x4b465735);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version,2);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version,3);
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
   assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
   assert.ok(statSync(material).ino!==statSync(auth).ino);

@@ -59,8 +59,8 @@ export function createMaterialService({ db, transaction, extractor, maxImageByte
   const listExpired = q(`SELECT j.owner_id, j.id, j.revision, j.status, a.attempt_no, a.lease_token
     FROM w5_material_job j JOIN w5_material_attempt a ON a.owner_id = j.owner_id AND a.job_id = j.id
       AND a.attempt_no = (SELECT MAX(a2.attempt_no) FROM w5_material_attempt a2 WHERE a2.owner_id = j.owner_id AND a2.job_id = j.id)
-    WHERE a.status = 'PROCESSING' AND a.lease_expires_at <= ? LIMIT 1`);
-  const listQueued = q(`SELECT owner_id, id, revision, status FROM w5_material_job WHERE status = 'QUEUED' ORDER BY updated_at, rowid LIMIT 1`);
+    WHERE j.mode = 'ARCHIVE_REPLAY' AND a.status = 'PROCESSING' AND a.lease_expires_at <= ? LIMIT 1`);
+  const listQueued = q(`SELECT owner_id, id, revision, status FROM w5_material_job WHERE mode = 'ARCHIVE_REPLAY' AND status = 'QUEUED' ORDER BY updated_at, rowid LIMIT 1`);
   const getHead = q(`SELECT * FROM w5_formal_set WHERE owner_id = ? AND id = ?`);
   const insertHead = q(`INSERT INTO w5_formal_set(owner_id,id,current_revision,created_at,updated_at) VALUES(?,?,?,?,?)`);
   const bumpHead = q(`UPDATE w5_formal_set SET current_revision = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND current_revision = ?`);
@@ -86,19 +86,27 @@ export function createMaterialService({ db, transaction, extractor, maxImageByte
   function jobView(owner, job) {
     const source = imageMeta.get(owner, job.source_attachment_id);
     const questions = activeQuestionViews(owner, job);
-    const retryable = job.status === "FAILED" && RETRYABLE_FAILURES.has(job.failure_code);
+    const live = job.recognition_origin === "LIVE_DEEPSEEK";
+    const retryable = job.status === "FAILED" && job.mode === "ARCHIVE_REPLAY" && RETRYABLE_FAILURES.has(job.failure_code);
     return {
       id: job.id, revision: job.revision, status: job.status, mode: job.mode,
       recognition: {
-        mode: job.mode, liveAiUsed: false,
-        archive: job.archive_id ? { archiveId: job.archive_id, archiveVersion: job.archive_version } : null,
+        mode: job.mode, liveAiUsed: live,
+        archive: job.mode === "ARCHIVE_REPLAY" && job.archive_id ? { archiveId: job.archive_id, archiveVersion: job.archive_version } : null,
+        ...(live ? {
+          origin: "LIVE_DEEPSEEK", provider: job.recognition_provider,
+          model: job.recognition_model, uncertainty: job.recognition_uncertainty,
+        } : {}),
       },
       source: {
         attachmentId: source.id, fileName: source.file_name, mimeType: source.mime_type,
         byteSize: source.byte_size, sha256: source.sha256,
       },
       failure: job.status === "FAILED" ? {
-        code: job.failure_code, retryable, message: "图片资料识别失败，已保留原图和失败记录，可重试或放弃",
+        code: job.failure_code, retryable,
+        message: job.mode === "LIVE_AI"
+          ? "实时AI识别失败，已保留原图和失败记录；付费调用不会自动重试"
+          : "图片资料识别失败，已保留原图和失败记录，可重试或放弃",
       } : null,
       notices: JSON.parse(job.notices_json),
       questions,
@@ -192,6 +200,7 @@ export function createMaterialService({ db, transaction, extractor, maxImageByte
       const expectedRevision = expectRevision(input.expectedRevision);
       return runWrite(owner, key, "retryMaterialJob", { id, expectedRevision }, () => {
         const job = requireJob(owner, id);
+        if (job.mode === "LIVE_AI") throw new AppError(409, "INVALID_STATE", "实时AI任务不会自动或手动重试；如需再次识别请重新创建任务");
         if (job.status !== "FAILED") throw new AppError(409, "INVALID_STATE", "只有失败任务可以重试");
         if (job.revision !== expectedRevision) throw new AppError(409, "REVISION_CONFLICT", "任务已变化，请刷新后重试");
         const now = clock();

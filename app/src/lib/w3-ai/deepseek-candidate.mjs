@@ -1,12 +1,14 @@
-// Explicit, single-call candidate transport. This module is not invoked by
-// the replay service or routes, and has no ambient environment-key fallback.
+// Explicit, single-call structured transport shared by the W3 AI-intake
+// candidate and the W5 material-intake candidate. This module is not invoked
+// by the replay service or routes, and has no ambient environment-key fallback.
 // A caller must bind a fresh, externally budgeted permit to one owner and job
 // and inject its transport/atomic reservation. Never retry a paid request.
 import { createHash } from 'node:crypto';
 import { parseReplay, validQuestions } from './store.mjs';
 
 const endpoint = 'https://api.deepseek.com/chat/completions';
-const model = 'deepseek-flash';
+export const DEEPSEEK_MODEL = 'deepseek-flash';
+const model = DEEPSEEK_MODEL;
 const unitFields = ['prompt','latex','answer','reasoning'];
 const safeLabel = value => value == null ? null :
   (typeof value === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(value) ? value : '<unexpected>');
@@ -71,9 +73,9 @@ export function responseDiagnostics(raw, httpStatus = null) {
   };
 }
 
-function usageFailures(raw) {
+function usageFailures(raw, expectedModel = model) {
   const failed = [];
-  if (raw?.model !== model) failed.push('model');
+  if (raw?.model !== expectedModel) failed.push('model');
   const usage = raw?.usage;
   if (!Number.isSafeInteger(usage?.prompt_tokens) || usage.prompt_tokens < 0) failed.push('usage.prompt_tokens');
   if (!Number.isSafeInteger(usage?.completion_tokens) || usage.completion_tokens < 0 ||
@@ -194,16 +196,26 @@ async function boundedJson(response) {
   }
 }
 
-export async function recognizeDeepSeekCandidate({job, bytes, mimeType, apiKey, permit,
-  reserve, transport, timeoutMs=15000}) {
+/**
+ * Shared single-call structured completion core. `buildRequest()` returns the
+ * provider request body; `validate(raw)` returns the accepted candidate or
+ * throws/null. Only allow-listed diagnostic fields ever leave this function.
+ * The caller owns the durable reservation and must never automatically retry.
+ */
+export async function callDeepSeekStructured({job, bytes, mimeType, apiKey, permit,
+  reserve, transport, timeoutMs=15000, expectedModel=model, buildRequest, validate,
+  failureFields, validationStage='candidate-validation'}) {
   if (!job?.owner || !job?.id || !Buffer.isBuffer(bytes) || !bytes.length || bytes.length>2*1024*1024 ||
       !['image/png','image/jpeg','image/webp'].includes(mimeType) ||
       createHash('sha256').update(bytes).digest('hex') !== job.digest) throw Error('AI_INPUT_INVALID');
   if (typeof apiKey !== 'string' || !apiKey.trim() || typeof reserve !== 'function' ||
       typeof transport !== 'function' || permit?.owner !== job.owner || permit?.jobId !== job.id ||
-      permit?.digest !== job.digest || permit?.model !== model ||
+      permit?.digest !== job.digest || permit?.model !== expectedModel ||
       !Number.isFinite(permit?.expiresAt) || permit.expiresAt <= Date.now() ||
       !Number.isInteger(timeoutMs) || timeoutMs<1 || timeoutMs>20000) throw Error('AI_NOT_AUTHORIZED');
+  if (typeof buildRequest !== 'function' || typeof validate !== 'function' || typeof failureFields !== 'function') {
+    throw Error('AI_NOT_AUTHORIZED');
+  }
   // Reserve before I/O. Never refund on timeout: the upstream may have billed.
   // The caller is responsible for persistent reservation and verified pricing.
   if (await reserve(permit) !== true || permit.expiresAt <= Date.now()) throw Error('AI_BUDGET_DENIED');
@@ -213,14 +225,6 @@ export async function recognizeDeepSeekCandidate({job, bytes, mimeType, apiKey, 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   const signal = controller.signal;
-  // deepseek-flash enables thinking by default. A named tool_choice is not
-  // accepted while thinking is on, and thinking tokens can consume the small
-  // structured-output budget. Disable it explicitly for this extraction call.
-  const body = {model,stream:false,max_tokens:512,temperature:0,thinking:{type:'disabled'},
-    messages:[{role:'user',content:[
-      {type:'text',text:'请识别图片中的数学题目并完成解答。保留题干原意，不要补造缺失的文本或图形；不确定之处写入 uncertainty。每题把题干与公式分别放在 prompt、latex，答案放 answer，推导放 reasoning。只调用一次 submit_math_result 工具，返回符合 schema 的严格 JSON。'},
-      {type:'image_url',image_url:{url:'data:'+mimeType+';base64,'+bytes.toString('base64'),detail:'high'}},
-    ]}],tools:[tool],tool_choice:{type:'function',function:{name:'submit_math_result'}}};
   const diagnostic = { ...responseDiagnostics(null), stage: 'transport' };
   const fail = (code, patch = {}) => {
     const error = Error(code);
@@ -228,6 +232,10 @@ export async function recognizeDeepSeekCandidate({job, bytes, mimeType, apiKey, 
     return error;
   };
   try {
+    // deepseek-flash enables thinking by default. A named tool_choice is not
+    // accepted while thinking is on, and thinking tokens can consume the small
+    // structured-output budget. Each W3/W5 request body disables it explicitly.
+    const body = buildRequest();
     let response;
     try {
       response = await transport(endpoint,{method:'POST',redirect:'error',signal,
@@ -251,19 +259,18 @@ export async function recognizeDeepSeekCandidate({job, bytes, mimeType, apiKey, 
     if (signal.aborted) throw fail('AI_TIMEOUT', { stage: 'timeout' });
     Object.assign(diagnostic, responseDiagnostics(raw, response.status));
     diagnostic.stage = 'validate-usage';
-    diagnostic.failedFields = usageFailures(raw);
+    diagnostic.failedFields = usageFailures(raw, expectedModel);
     if (diagnostic.failedFields.length) throw fail('AI_INVALID_RESPONSE');
-    diagnostic.stage = 'replay-validation';
-    let candidate;
+    diagnostic.stage = validationStage;
+    let candidate = null;
     try {
-      candidate = parseReplay(raw);
+      candidate = validate(raw);
     } catch {
-      diagnostic.failedFields = replayFailureFields(raw);
-      if (!diagnostic.failedFields.length) diagnostic.failedFields = ['response-validation'];
-      throw fail('AI_INVALID_RESPONSE');
+      candidate = null;
     }
-    if (!candidate.questions.length) {
-      diagnostic.failedFields = ['arguments.questions.length'];
+    if (!candidate) {
+      diagnostic.failedFields = failureFields(raw);
+      if (!diagnostic.failedFields.length) diagnostic.failedFields = ['response-validation'];
       throw fail('AI_INVALID_RESPONSE');
     }
     return {raw, candidate, usage:{input:raw.usage.prompt_tokens,output:raw.usage.completion_tokens,
@@ -271,4 +278,23 @@ export async function recognizeDeepSeekCandidate({job, bytes, mimeType, apiKey, 
   } finally {
     clearTimeout(timeout);
   }
+}
+
+// W3 AI-intake adapter: the request, tool and replay validation are unchanged.
+export async function recognizeDeepSeekCandidate({job, bytes, mimeType, apiKey, permit,
+  reserve, transport, timeoutMs=15000}) {
+  return callDeepSeekStructured({job, bytes, mimeType, apiKey, permit, reserve, transport, timeoutMs,
+    expectedModel: model,
+    buildRequest: () => ({model,stream:false,max_tokens:512,temperature:0,thinking:{type:'disabled'},
+      messages:[{role:'user',content:[
+        {type:'text',text:'请识别图片中的数学题目并完成解答。保留题干原意，不要补造缺失的文本或图形；不确定之处写入 uncertainty。每题把题干与公式分别放在 prompt、latex，答案放 answer，推导放 reasoning。只调用一次 submit_math_result 工具，返回符合 schema 的严格 JSON。'},
+        {type:'image_url',image_url:{url:'data:'+mimeType+';base64,'+bytes.toString('base64'),detail:'high'}},
+      ]}],tools:[tool],tool_choice:{type:'function',function:{name:'submit_math_result'}}}),
+    validate: raw => {
+      const candidate = parseReplay(raw);
+      return candidate.questions.length ? candidate : null;
+    },
+    failureFields: replayFailureFields,
+    validationStage: 'replay-validation',
+  });
 }

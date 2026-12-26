@@ -11,6 +11,14 @@ const privateHeaders = { 'Cache-Control': 'private, no-store' };
 const json = (data, status = 200) => Response.json({ data }, { status, headers: privateHeaders });
 const fail = (status, code) => Response.json({ error: { code, message: code, requestId: randomUUID() } },
   { status, headers: privateHeaders });
+// The PDF contract is 20 MiB of file bytes. Android's picker can declare a
+// real PDF as application/octet-stream or leave the part type empty, so those
+// declarations are accepted only together with the signature check below.
+// The request allowance also covers multipart headers and boundaries; the
+// actual file size is still enforced separately.
+export const PDF_SOURCE_MAX_BYTES = 20 * 1024 * 1024;
+export const PDF_SOURCE_MAX_REQUEST_BYTES = PDF_SOURCE_MAX_BYTES + 32 * 1024;
+const pdfSourceMediaTypes = new Set(['application/pdf', 'application/octet-stream', '']);
 // Only remove objects created by the current, uncommitted operation.
 function removeUncommitted(path, recursive = false) {
   try { rmSync(path, {force:true,recursive}); }
@@ -179,7 +187,6 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
       return new Response(bytes,{ headers: { ...privateHeaders, 'Content-Type': row.mime,'X-Content-Type-Options':'nosniff' } });
     }
     if (collection === 'pdf-sources' && !id && req.method === 'POST') {
-      const maxBytes = 20_000_000;
       const reader = req.body?.getReader();
       if (!reader) return fail(400,'INVALID_REQUEST');
       const parts = [];
@@ -188,17 +195,22 @@ export function pdfRoutes(db, root, withAccountAccess, readBounded) {
         const { done,value } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > maxBytes + 32768) { await reader.cancel(); return fail(413,'FILE_TOO_LARGE'); }
+        if (size > PDF_SOURCE_MAX_REQUEST_BYTES) { await reader.cancel(); return fail(413,'FILE_TOO_LARGE'); }
         parts.push(value);
       }
-      const form = await new Response(Buffer.concat(parts), {
-        headers: { 'content-type': req.headers.get('content-type') ?? '' },
-      }).formData().catch(() => null);
-      const file = form?.get('file');
-      if (!(file instanceof File) || file.type !== 'application/pdf') return fail(415,'UNSUPPORTED_MEDIA_TYPE');
-      if (file.size > maxBytes) return fail(413,'FILE_TOO_LARGE');
+      let form;
+      try {
+        form = await new Response(Buffer.concat(parts), {
+          headers: { 'content-type': req.headers.get('content-type') ?? '' },
+        }).formData();
+      } catch { return fail(400,'INVALID_REQUEST'); }
+      const file = form.get('file');
+      if (!(file instanceof File)) return fail(400,'INVALID_REQUEST');
+      if (!pdfSourceMediaTypes.has(file.type.toLowerCase())) return fail(415,'UNSUPPORTED_MEDIA_TYPE');
+      if (file.size > PDF_SOURCE_MAX_BYTES) return fail(413,'FILE_TOO_LARGE');
       const bytes = Buffer.from(await file.arrayBuffer());
-      if (bytes.toString('ascii',0,5) !== '%PDF-') return fail(400,'INVALID_REQUEST');
+      if (bytes.length > PDF_SOURCE_MAX_BYTES) return fail(413,'FILE_TOO_LARGE');
+      if (bytes.length < 5 || bytes.toString('ascii',0,5) !== '%PDF-') return fail(400,'INVALID_REQUEST');
       const hash = digest(bytes);
       let createdPath;
       try {

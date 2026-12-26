@@ -76,7 +76,7 @@ const nonNegative = { type: "integer", minimum: 0 };
 const materialSchemas = {
   MaterialImage: record({ id: text, fileName: text, mimeType: enumeration("image/png", "image/jpeg", "image/webp"), byteSize: rev, sha256: text, createdAt: text }),
   UploadMaterialImage: record({ fileName: text, mimeType: enumeration("image/png", "image/jpeg", "image/webp"), contentBase64: { type: "string", minLength: 1, maxLength: 27962036 } }),
-  CreateMaterialJob: record({ attachmentId: text, mode: enumeration("ARCHIVE_REPLAY") }),
+  CreateMaterialJob: record({ attachmentId: text, mode: enumeration("ARCHIVE_REPLAY", "LIVE_AI") }),
   MaterialBlock: record({ kind: enumeration("text", "latex"), value: text }),
   MaterialOption: record({ label: text, text: text }),
   MaterialAnswer: record({ status: enumeration("PRESENT", "MISSING", "UNMATCHED"), text: { type: "string", maxLength: 20000 } }),
@@ -88,9 +88,13 @@ const materialSchemas = {
   MaterialJobSource: record({ attachmentId: text, fileName: text, mimeType: enumeration("image/png", "image/jpeg", "image/webp"), byteSize: rev, sha256: text }),
   MaterialJobFailure: record({ code: text, retryable: { type: "boolean" }, message: text }),
   MaterialArchive: record({ archiveId: text, archiveVersion: text }),
-  MaterialRecognition: record({ mode: enumeration("ARCHIVE_REPLAY"), liveAiUsed: { type: "boolean", enum: [false] }, archive: nullable(ref("MaterialArchive")) }),
+  MaterialRecognition: record({
+    mode: enumeration("ARCHIVE_REPLAY", "LIVE_AI"), liveAiUsed: { type: "boolean" }, archive: nullable(ref("MaterialArchive")),
+    // Present only for liveAiUsed results; ARCHIVE_REPLAY omits these keys entirely.
+    origin: enumeration("LIVE_DEEPSEEK"), provider: text, model: text, uncertainty: { type: "string", maxLength: 12000 },
+  }, ["mode", "liveAiUsed", "archive"]),
   MaterialCounts: record({ activeQuestions: nonNegative, completeQuestions: nonNegative, incompleteQuestions: nonNegative, missingAnswerQuestions: nonNegative }),
-  MaterialJob: record({ id: text, revision: rev, status: enumeration("QUEUED", "PROCESSING", "PARTIAL", "READY", "FAILED", "ABANDONED"), mode: enumeration("ARCHIVE_REPLAY"), recognition: ref("MaterialRecognition"), source: ref("MaterialJobSource"), failure: nullable(ref("MaterialJobFailure")), notices: list(text), questions: list(ref("MaterialQuestion")), counts: ref("MaterialCounts"), attempts: list(ref("MaterialAttempt")), createdAt: text, updatedAt: text }),
+  MaterialJob: record({ id: text, revision: rev, status: enumeration("QUEUED", "PROCESSING", "PARTIAL", "READY", "FAILED", "ABANDONED"), mode: enumeration("ARCHIVE_REPLAY", "LIVE_AI"), recognition: ref("MaterialRecognition"), source: ref("MaterialJobSource"), failure: nullable(ref("MaterialJobFailure")), notices: list(text), questions: list(ref("MaterialQuestion")), counts: ref("MaterialCounts"), attempts: list(ref("MaterialAttempt")), createdAt: text, updatedAt: text }),
   CorrectMaterialQuestion: record({ expectedRevision: rev, stem: list(ref("MaterialBlock"), 1), options: list(ref("MaterialOption")), answer: ref("MaterialAnswer"), analysis: { type: "string", maxLength: 20000 }, figureRoles: list(record({ id: text, role: enumeration("REQUIRED", "OPTIONAL") })) }),
   SupplementMaterialFigure: record({ expectedRevision: rev, attachmentId: text }),
   CreateFormalQuestionSet: record({ title: text, jobId: text, expectedJobRevision: rev, questionIds: { ...list(text, 1), maxItems: 100, uniqueItems: true } }),

@@ -1,6 +1,7 @@
 // W4-B.T01 图谱后端契约原型（SQLite 内存夹具）
 // 仅用于隔离原型验证；不连接正式数据库，不修改 W3-unified 生产代码。
 import { createHash, randomUUID } from 'node:crypto';
+import { BUILTIN_SUBJECTS, findBuiltinSubject } from './builtin-subjects.mjs';
 
 // 第五轮：跨知识体系关联仅预留，首版不开放编辑。不得通过放宽 standard_edge 的同版本复合 FK
 // 或复用 W4-D15（个人资产跨学科关联）/W4-D29（历史节点展示）的候选口径来实现。
@@ -816,10 +817,21 @@ async function parseIdentity(request, authenticate, db, roleResolver) {
   return { userId, role };
 }
 
+// RC2-B02：个人可访问的学科 = 代码内置学科（尚未发布也不伪造正文）或本人 user_subject 清单内的学科。
+// 仅用于把“目录未发布”表达为显式 409；普通未知学科仍返回 404，不泄露其他用户清单。
+function hasPersonalSubject(db, identity, subjectId) {
+  if (typeof subjectId !== 'string') return false;
+  if (findBuiltinSubject(subjectId)) return true;
+  if (!identity || typeof identity.userId !== 'string' || !identity.userId) return false;
+  return Boolean(db.prepare('SELECT 1 AS present FROM user_subject WHERE user_id = ? AND subject_key = ?')
+    .get(identity.userId, subjectId));
+}
+
 // subjectAccess 为可选的目录权限适配器（同步，返回 boolean）。拒绝时按“不存在”404 处理，避免泄露目录/体系存在性。
 function resolveReadContext(db, url, identity, subjectAccess) {
   const params = parseQuery(url, ['subjectId', 'systemId', 'version']);
   let system = null;
+  let requestedSubjectId = null;
   if (params.systemId !== undefined) {
     if (!isId(params.systemId)) fail(400, 'INVALID_REQUEST', 'systemId is invalid');
     system = db.prepare('SELECT * FROM knowledge_system WHERE id = ?').get(params.systemId) ?? null;
@@ -827,16 +839,26 @@ function resolveReadContext(db, url, identity, subjectAccess) {
       && resolveSubjectKey(db, params.subjectId) !== system.subject_id) {
       fail(404, 'RESOURCE_NOT_FOUND', 'system and subject do not match');
     }
+    if (system) requestedSubjectId = system.subject_id;
   } else {
     const rawSubjectId = params.subjectId ?? 'math-limits';
     if (typeof rawSubjectId !== 'string' || !SUBJECT_RE.test(rawSubjectId)) {
       fail(400, 'INVALID_REQUEST', 'subjectId is invalid');
     }
     const subjectId = resolveSubjectKey(db, rawSubjectId);
+    requestedSubjectId = subjectId;
     system = db.prepare('SELECT * FROM knowledge_system WHERE subject_id = ? AND is_active = 1')
       .get(subjectId) ?? null;
   }
-  if (!system) fail(404, 'RESOURCE_NOT_FOUND', 'knowledge system not found');
+  if (!system) {
+    const deniedByAccess = typeof subjectAccess === 'function'
+      && requestedSubjectId !== null && !subjectAccess(identity, requestedSubjectId);
+    if (!deniedByAccess && requestedSubjectId !== null
+      && hasPersonalSubject(db, identity, requestedSubjectId)) {
+      fail(409, 'CATALOG_NOT_PUBLISHED', 'subject catalog is not published');
+    }
+    fail(404, 'RESOURCE_NOT_FOUND', 'knowledge system not found');
+  }
   if (typeof subjectAccess === 'function' && !subjectAccess(identity, system.subject_id)) {
     fail(404, 'RESOURCE_NOT_FOUND', 'knowledge system not found');
   }
@@ -848,7 +870,12 @@ function resolveReadContext(db, url, identity, subjectAccess) {
   } else if (system.current_version_id) {
     versionRow = db.prepare('SELECT * FROM knowledge_version WHERE id = ?').get(system.current_version_id) ?? null;
   }
-  if (!versionRow) fail(404, 'RESOURCE_NOT_FOUND', 'knowledge version not found');
+  if (!versionRow) {
+    if (params.version === undefined && hasPersonalSubject(db, identity, system.subject_id)) {
+      fail(409, 'CATALOG_NOT_PUBLISHED', 'subject catalog is not published');
+    }
+    fail(404, 'RESOURCE_NOT_FOUND', 'knowledge version not found');
+  }
   if (identity.role !== 'admin' && versionRow.status === 'DRAFT') {
     fail(404, 'RESOURCE_NOT_FOUND', 'knowledge version not found');
   }
@@ -1090,6 +1117,24 @@ export function createKnowledgeService(
         if (method !== 'GET') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'only GET is allowed', envelope);
         return json(200, { data: { subjects: listSubjects(await requireAuth(request)) } });
       }
+      if (path === '/api/v1/knowledge/my-subjects') {
+        if (method === 'GET') {
+          return json(200, { data: listMySubjects(await requireAuth(request)) });
+        }
+        if (method === 'POST') {
+          const identity = await requireAuth(request);
+          const body = await readJson(request);
+          const result = addMySubject(identity, body);
+          return json(result.created ? 201 : 200, { data: result });
+        }
+        return errorResponse(405, 'METHOD_NOT_ALLOWED', 'only GET and POST are allowed', envelope);
+      }
+      if (path === '/api/v1/knowledge/my-subjects/current') {
+        if (method !== 'PUT') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'only PUT is allowed', envelope);
+        const identity = await requireAuth(request);
+        const body = await readJson(request);
+        return json(200, { data: selectMySubject(identity, body) });
+      }
       if (path === '/api/v1/knowledge/personal-assets') {
         if (method !== 'GET') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'only GET is allowed', envelope);
         return json(200, { data: readPersonalAssets(await requireAuth(request), {
@@ -1153,6 +1198,9 @@ export function createKnowledgeService(
     }
     if (unit !== null && (typeof unit !== 'string' || unit.length > 64)) {
       fail(400, 'INVALID_REQUEST', 'unit must be a string <= 64 chars');
+    }
+    if (BUILTIN_SUBJECTS.some((item) => item.subjectId === w3SubjectId && item.subjectId !== subjectKey)) {
+      fail(409, 'SUBJECT_MAPPING_CONFLICT', 'a builtin subject key cannot be used as a W3 alias for another subject');
     }
     const existingByKey = db.prepare('SELECT * FROM subject_ref WHERE subject_key = ?').get(subjectKey);
     const existingByW3 = db.prepare('SELECT * FROM subject_ref WHERE w3_subject_id = ?').get(w3SubjectId);
@@ -1271,6 +1319,115 @@ export function createKnowledgeService(
         displayName: row.displayName ?? row.systemName,
         unit: row.unit ?? '',
       }));
+  }
+
+  // RC2-B02：个人学科清单。只读写 user_subject（按 user_id 隔离），不写 knowledge_system /
+  // knowledge_version / standard_node，也不改 app_user.role；目录正文仍只能由管理员导入发布。
+  function requireSubjectIdentity(identity) {
+    if (!identity || typeof identity.userId !== 'string' || !identity.userId) {
+      fail(401, 'SESSION_INVALID', 'authentication required');
+    }
+  }
+
+  function publishedSubjectSystem(subjectId) {
+    return db.prepare(`SELECT s.id, s.current_version_id, v.version
+        FROM knowledge_system s
+        JOIN knowledge_version v ON v.id = s.current_version_id AND v.system_id = s.id
+       WHERE s.subject_id = ? AND s.is_active = 1 AND v.status = 'PUBLISHED'`).get(subjectId) ?? null;
+  }
+
+  function isKnownCatalogSubject(subjectId) {
+    return Boolean(findBuiltinSubject(subjectId)) || Boolean(publishedSubjectSystem(subjectId));
+  }
+
+  function normalizePersonalSubjectId(input) {
+    const subjectId = input && typeof input === 'object' && !Array.isArray(input) ? input.subjectId : undefined;
+    if (typeof subjectId !== 'string' || !SUBJECT_RE.test(subjectId)) {
+      fail(400, 'INVALID_REQUEST', 'subjectId is invalid');
+    }
+    return resolveSubjectKey(db, subjectId);
+  }
+
+  function listMySubjects(identity) {
+    requireSubjectIdentity(identity);
+    const memberships = db.prepare('SELECT subject_key, is_selected FROM user_subject WHERE user_id = ?')
+      .all(identity.userId);
+    const memberByKey = new Map(memberships.map((row) => [row.subject_key, row]));
+    const systems = db.prepare(`SELECT s.id, s.subject_id, s.name, s.is_active, s.current_version_id, s.created_at,
+        v.status AS version_status, v.version AS version_number, r.display_name AS ref_display_name
+      FROM knowledge_system s
+      LEFT JOIN knowledge_version v ON v.id = s.current_version_id
+      LEFT JOIN subject_ref r ON r.subject_key = s.subject_id
+      ORDER BY s.created_at, s.id`).all();
+    const systemsBySubject = new Map();
+    for (const row of systems) {
+      const list = systemsBySubject.get(row.subject_id) ?? [];
+      list.push(row);
+      systemsBySubject.set(row.subject_id, list);
+    }
+    const keys = BUILTIN_SUBJECTS.map((item) => item.subjectId);
+    for (const key of [...memberByKey.keys()].sort()) {
+      if (!keys.includes(key)) keys.push(key);
+    }
+    const accessAllowed = (subjectId) => typeof subjectAccess !== 'function'
+      || subjectAccess(identity, subjectId);
+    const subjects = keys.map((subjectId) => {
+      const builtin = findBuiltinSubject(subjectId);
+      const member = memberByKey.get(subjectId);
+      const rows = systemsBySubject.get(subjectId) ?? [];
+      const allowed = accessAllowed(subjectId);
+      const published = rows.find((row) => allowed && row.is_active === 1 && row.current_version_id
+        && row.version_status === 'PUBLISHED') ?? null;
+      const anySystem = rows.find((row) => row.is_active === 1) ?? rows[0] ?? null;
+      return {
+        subjectId,
+        displayName: builtin
+          ? builtin.displayName
+          : (published?.ref_display_name ?? anySystem?.ref_display_name ?? anySystem?.name ?? subjectId),
+        builtin: Boolean(builtin),
+        added: Boolean(member),
+        selected: member?.is_selected === 1,
+        catalogStatus: published ? 'published' : 'unpublished',
+        systemId: published ? published.id : null,
+        versionId: published ? published.current_version_id : null,
+        version: published ? Number(published.version_number) : null,
+      };
+    });
+    const selected = memberships.find((row) => row.is_selected === 1);
+    return { current: selected?.subject_key ?? null, subjects };
+  }
+
+  function addMySubject(identity, input = {}) {
+    requireSubjectIdentity(identity);
+    const subjectId = normalizePersonalSubjectId(input);
+    if (!isKnownCatalogSubject(subjectId)) fail(404, 'SUBJECT_NOT_FOUND', 'subject is not available');
+    const result = db.prepare(`INSERT OR IGNORE INTO user_subject(user_id, subject_key, added_at, is_selected)
+      VALUES (?, ?, ?, 0)`).run(identity.userId, subjectId, nowIso());
+    return { subjectId, added: true, created: Number(result.changes) === 1 };
+  }
+
+  function selectMySubject(identity, input = {}) {
+    requireSubjectIdentity(identity);
+    const subjectId = normalizePersonalSubjectId(input);
+    const membership = db.prepare('SELECT is_selected FROM user_subject WHERE user_id = ? AND subject_key = ?')
+      .get(identity.userId, subjectId);
+    if (!membership) {
+      if (isKnownCatalogSubject(subjectId)) fail(409, 'SUBJECT_NOT_ADDED', 'subject has not been added');
+      fail(404, 'SUBJECT_NOT_FOUND', 'subject not found');
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // 先清空该用户旧选中项，再选中目标；单条 CASE 更新可能先给目标行写 1 而撞部分唯一索引。
+      db.prepare('UPDATE user_subject SET is_selected = 0 WHERE user_id = ? AND subject_key <> ?')
+        .run(identity.userId, subjectId);
+      db.prepare('UPDATE user_subject SET is_selected = 1 WHERE user_id = ? AND subject_key = ?')
+        .run(identity.userId, subjectId);
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback failure */ }
+      throw error;
+    }
+    return { current: subjectId };
   }
 
   function linkAsset(identity, input = {}) {
@@ -1470,6 +1627,9 @@ export function createKnowledgeService(
       };
     },
     listSubjects,
+    listMySubjects,
+    addMySubject,
+    selectMySubject,
   };
 }
 

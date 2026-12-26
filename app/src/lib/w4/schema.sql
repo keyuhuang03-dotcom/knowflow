@@ -11,6 +11,22 @@ CREATE TABLE IF NOT EXISTS app_user (
   role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin', 'readonly'))
 );
 
+-- RC2-B02 个人学科清单：只保存用户自己添加/选中的学科 key，不写入 knowledge_system / standard_node。
+-- subject_key 可以是代码内置学科（math/english/politics/cs）或已有已发布目录的本地 subject_id；
+-- 添加时允许尚无目录正文（显式未发布），但绝不生成或伪造官方标准内容。
+-- is_selected 对每个用户至多一行为 1，由部分唯一索引保证。
+CREATE TABLE IF NOT EXISTS user_subject (
+  user_id     TEXT NOT NULL REFERENCES app_user(id) ON DELETE RESTRICT,
+  subject_key TEXT NOT NULL,
+  added_at    TEXT NOT NULL,
+  is_selected INTEGER NOT NULL DEFAULT 0 CHECK (is_selected IN (0, 1)),
+  PRIMARY KEY (user_id, subject_key),
+  CHECK (length(trim(subject_key)) > 0),
+  CHECK (length(subject_key) <= 128)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_user_subject_single_selected
+  ON user_subject(user_id) WHERE is_selected = 1;
+
 -- 学科映射（第三轮候选，W4-D21）：本地稳定 subject key（并作为 knowledge_system.subject_id）
 -- 与外部/共享后端 W3 Subject.id 的显式映射。表为空时不使用映射；不替换 knowledge_system.subject_id。
 -- 未签核前不冻结“客户端提交本地 key 还是 W3 UUID”，服务层两种都接受并按本表归一为本地 key。

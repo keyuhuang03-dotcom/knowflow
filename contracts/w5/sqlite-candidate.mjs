@@ -6,6 +6,29 @@ const applicationId = 0x4b465735;
 const collections = ["sets", "setHeads", "attempts", "exports", "grades", "operations", "exportInputs", "references"];
 const schema = readFileSync(new URL("001-isolated.sql", import.meta.url), "utf8");
 const materialSchema = readFileSync(new URL("002-material-intake.sql", import.meta.url), "utf8");
+const liveSchema = readFileSync(new URL("003-live-ai.sql", import.meta.url), "utf8");
+
+// v2 -> v3 rebuilds w5_material_job (SQLite cannot alter a CHECK or add table
+// constraints in place). foreign_keys must be OFF outside the transaction so
+// dropping the old table cannot touch immutable attempt/question rows;
+// foreign_key_check verifies every reference before the migration commits.
+function migrateToV3(db) {
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(liveSchema);
+      db.exec("PRAGMA user_version = 3");
+      if (db.prepare("PRAGMA foreign_key_check").all().length) throw new Error("W5 material schema upgrade failed");
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}
 
 export function openPracticeDatabase(file) {
   if (!isAbsolute(file) || !file.toLowerCase().endsWith(".w5.sqlite")) {
@@ -32,10 +55,14 @@ export function openPracticeDatabase(file) {
     db.exec("PRAGMA foreign_keys = ON");
     if (fresh) transaction(() => db.exec(`PRAGMA application_id = ${applicationId}; ${schema} ${materialSchema} PRAGMA user_version = 2;`));
     const application = db.prepare("PRAGMA application_id").get().application_id;
-    const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (application !== applicationId || ![1, 2].includes(version)) throw new Error("Unsupported W5 database");
-    if (version === 1) transaction(() => db.exec(`${materialSchema} PRAGMA user_version = 2;`));
-    if (db.prepare("PRAGMA user_version").get().user_version !== 2) throw new Error("W5 material schema upgrade failed");
+    let version = db.prepare("PRAGMA user_version").get().user_version;
+    if (application !== applicationId || ![1, 2, 3].includes(version)) throw new Error("Unsupported W5 database");
+    if (version === 1) {
+      transaction(() => db.exec(`${materialSchema} PRAGMA user_version = 2;`));
+      version = 2;
+    }
+    if (version === 2) migrateToV3(db);
+    if (db.prepare("PRAGMA user_version").get().user_version !== 3) throw new Error("W5 material schema upgrade failed");
   } catch (error) { db.close(); throw error; }
   const read = db.prepare("SELECT payload FROM practice_document WHERE collection = ? AND owner_id = ? AND item_key = ?");
   const put = db.prepare(`INSERT INTO practice_document VALUES (?, ?, ?, ?)

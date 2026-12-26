@@ -13,6 +13,18 @@ export interface KnowledgeIdentity {
   role: "user" | "readonly" | "admin";
 }
 
+export interface MySubject {
+  subjectId: string;
+  displayName: string;
+  builtin: boolean;
+  added: boolean;
+  selected: boolean;
+  catalogStatus: "published" | "unpublished";
+  systemId: string | null;
+  versionId: string | null;
+  version: number | null;
+}
+
 export interface KnowledgeServiceOptions {
   authenticate: (request: Request) => Promise<unknown> | unknown;
   roleResolver?: (userId: string, raw: unknown) => Promise<string> | string;
@@ -43,6 +55,12 @@ export interface KnowledgeService {
     offCurrentGraph: boolean;
   };
   listSubjects(identity: KnowledgeIdentity): unknown;
+  listMySubjects(identity: KnowledgeIdentity): { current: string | null; subjects: MySubject[] };
+  addMySubject(
+    identity: KnowledgeIdentity,
+    input?: Record<string, unknown>,
+  ): { subjectId: string; added: true; created: boolean };
+  selectMySubject(identity: KnowledgeIdentity, input?: Record<string, unknown>): { current: string };
 }
 
 export class KnowledgeServiceError extends Error {

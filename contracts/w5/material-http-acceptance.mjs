@@ -295,7 +295,7 @@ try {
       expectedJobRevision: job.revision, questionIds: [q(job, Q1).id] } })).status === 404);
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map(row => row.name);
   check("isolated database contains only dedicated W5 candidate schema",
-    db.prepare("PRAGMA application_id").get().application_id === 0x4b465735 && db.prepare("PRAGMA user_version").get().user_version === 2 &&
+    db.prepare("PRAGMA application_id").get().application_id === 0x4b465735 && db.prepare("PRAGMA user_version").get().user_version === 3 &&
     tables.every(name => !/^(AccountMistake|knowledge_system|knowledge_version_node)$/.test(name)), { tables });
   const actualPath = realpathSync(file);
   check("database is a fresh real file outside every W3/W4 runtime directory",
