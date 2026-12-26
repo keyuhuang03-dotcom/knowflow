@@ -172,6 +172,9 @@ export function parseReviewSheetRequest(input: unknown, mode: ReviewSheetMode): 
   const hasType = (type: ReviewSheetContentType) => contentTypes.includes(type);
   if (noteIds.length && !hasType("NOTES")) throw selectionInvalid("未选择 NOTES 却指定了 noteIds");
   if (mistakeIds.length && !hasType("MISTAKES")) throw selectionInvalid("未选择 MISTAKES 却指定了 mistakeIds");
+  // 产品确认：个人资料范围必须显式选择，不得把“未传筛选条件”解释为整科/整节点的全部资产。
+  if (hasType("NOTES") && noteIds.length === 0) throw selectionInvalid("选择 NOTES 时必须显式选择至少一条个人笔记");
+  if (hasType("MISTAKES") && mistakeIds.length === 0) throw selectionInvalid("选择 MISTAKES 时必须显式选择至少一道个人错题");
   if ((hasType("MISTAKE_REASONS") || hasType("ANSWERS_AND_EXPLANATIONS")) && !hasType("MISTAKES")) {
     throw selectionInvalid("错因或答案解析必须同时选择 MISTAKES");
   }
@@ -267,7 +270,6 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
   if (selected.length !== selection.nodeIds.length) {
     throw new ReviewSheetFailure(404, "RESOURCE_NOT_FOUND", "知识点不存在于当前已发布目录");
   }
-  const selectedIds = selected.map((node) => node.id);
   const types = new Set(selection.contentTypes);
   const warnings: ReviewSheetWarning[] = [];
   const linkedOrder = (ids: string[]) => [...new Set(ids)]
@@ -276,22 +278,20 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
   const notes = [...source.notes].sort(byCreation).map((note) => ({ ...note, linkedNodeIds: linkedOrder(note.linkedNodeIds) }));
   const mistakes = [...source.mistakes].sort(byCreation).map((item) => ({ ...item, linkedNodeIds: linkedOrder(item.linkedNodeIds) }));
   const understandings = [...source.understandings].sort(byCreation);
-  const noteIds = selection.assets.noteIds.length ? new Set(selection.assets.noteIds) : null;
-  const mistakeIds = selection.assets.mistakeIds.length ? new Set(selection.assets.mistakeIds) : null;
+  const noteIds = new Set(selection.assets.noteIds);
+  const mistakeIds = new Set(selection.assets.mistakeIds);
+  if (types.has("NOTES") && noteIds.size === 0) throw selectionInvalid("选择 NOTES 时必须显式选择至少一条个人笔记");
+  if (types.has("MISTAKES") && mistakeIds.size === 0) throw selectionInvalid("选择 MISTAKES 时必须显式选择至少一道个人错题");
 
-  if (noteIds) {
-    for (const id of noteIds) {
-      const note = notes.find((item) => item.id === id);
-      if (!note) throw new ReviewSheetFailure(404, "RESOURCE_NOT_FOUND", "笔记不存在或不可用");
-      if (!note.linkedNodeIds.some((nodeId) => selectedSet.has(nodeId))) throw selectionInvalid("所选笔记未关联任何已选知识点");
-    }
+  for (const id of noteIds) {
+    const note = notes.find((item) => item.id === id);
+    if (!note) throw new ReviewSheetFailure(404, "RESOURCE_NOT_FOUND", "笔记不存在或不可用");
+    if (!note.linkedNodeIds.some((nodeId) => selectedSet.has(nodeId))) throw selectionInvalid("所选笔记未关联任何已选知识点");
   }
-  if (mistakeIds) {
-    for (const id of mistakeIds) {
-      const mistake = mistakes.find((item) => item.id === id);
-      if (!mistake) throw new ReviewSheetFailure(404, "RESOURCE_NOT_FOUND", "错题不存在或不可用");
-      if (!mistake.linkedNodeIds.some((nodeId) => selectedSet.has(nodeId))) throw selectionInvalid("所选错题未关联任何已选知识点");
-    }
+  for (const id of mistakeIds) {
+    const mistake = mistakes.find((item) => item.id === id);
+    if (!mistake) throw new ReviewSheetFailure(404, "RESOURCE_NOT_FOUND", "错题不存在或不可用");
+    if (!mistake.linkedNodeIds.some((nodeId) => selectedSet.has(nodeId))) throw selectionInvalid("所选错题未关联任何已选知识点");
   }
 
   const sections: ReviewSheetSection[] = selected.map((node) => ({ nodeId: node.id, title: node.title, blocks: [] }));
@@ -326,10 +326,10 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
       });
     }
     if (types.has("NOTES")) {
-      const linked = notes.filter((note) => note.linkedNodeIds.includes(node.id));
+      const linked = notes.filter((note) => note.linkedNodeIds.includes(node.id) && noteIds.has(note.id));
       if (!linked.length) warnings.push({ code: "NO_LINKED_NOTES", message: "本人没有关联到该知识点的笔记", nodeId: node.id });
       for (const note of linked) {
-        if (placedNotes.has(note.id) || (noteIds && !noteIds.has(note.id))) continue;
+        if (placedNotes.has(note.id)) continue;
         placedNotes.add(note.id);
         add({
           id: `note:${note.id}`, type: "NOTE", nodeId: node.id, assetId: note.id, revision: note.revision,
@@ -338,10 +338,10 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
       }
     }
     if (types.has("MISTAKES")) {
-      const linked = mistakes.filter((item) => item.linkedNodeIds.includes(node.id));
+      const linked = mistakes.filter((item) => item.linkedNodeIds.includes(node.id) && mistakeIds.has(item.id));
       if (!linked.length) warnings.push({ code: "NO_LINKED_MISTAKES", message: "本人没有关联到该知识点的错题", nodeId: node.id });
       for (const mistake of linked) {
-        if (placedMistakes.has(mistake.id) || (mistakeIds && !mistakeIds.has(mistake.id))) continue;
+        if (placedMistakes.has(mistake.id)) continue;
         placedMistakes.add(mistake.id);
         const number = ++questionNumber;
         const block: ReviewSheetBlock = {

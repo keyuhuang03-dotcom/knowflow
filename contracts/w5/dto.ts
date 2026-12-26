@@ -140,12 +140,12 @@ export type ReviewSheetErrorCode =
   | 'REVIEW_SHEET_STALE' | 'REVIEW_SHEET_EMPTY' | 'REVIEW_SHEET_SELECTION_INVALID'
   | 'REVIEW_SHEET_SOURCE_UNAVAILABLE' | 'REVIEW_SHEET_TOO_LARGE';
 
-/** Explicit asset IDs are optional filters over the selected nodes; omit (or pass []) to include all eligible linked assets. */
+/** Personal assets are never implicit: NOTES requires explicit non-empty assets.noteIds and MISTAKES requires explicit non-empty assets.mistakeIds. */
 export type ReviewSheetRequest = {
   title?: string; // normalized whitespace, max 180 characters; omitted/blank uses a server-generated title
   subjectId: string;
-  nodeIds: string[]; // 1..32 distinct published W4 node IDs; the original selection order is pinned for sourceDigest
-  assets?: { noteIds: string[]; mistakeIds: string[] }; // each 0..200 distinct IDs; never another owner's IDs
+  nodeIds: string[]; // 1..32 distinct published W4 node IDs; output uses canonical catalog DFS order, not request array order
+  assets?: { noteIds: string[]; mistakeIds: string[] }; // each 0..200 distinct IDs; non-empty when its content type is selected; [] when not selected; never another owner's IDs
   contentTypes: ReviewSheetContentType[]; // canonical output order is fixed by the server
   answerPlacement?: ReviewSheetAnswerPlacement; // default AFTER_EACH_QUESTION
   handwritingSpace?: boolean; // default false; only allowed when MISTAKES is selected

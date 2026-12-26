@@ -34,9 +34,16 @@ function source(): ReviewSheetSource {
 }
 
 const allTypes = ["ANSWERS_AND_EXPLANATIONS", "MISTAKES", "MISTAKE_REASONS", "NOTES", "PERSONAL_UNDERSTANDINGS", "FORMULAS", "DEFINITIONS"];
-const selection = (extra: Record<string, unknown> = {}) => parseReviewSheetRequest({
-  title: "  期末  复习单 ", subjectId: "subject-canonical", nodeIds: ["child-b", "root", "child-a"], contentTypes: allTypes, ...extra,
-}, "preview");
+const selection = (extra: Record<string, unknown> = {}) => {
+  const contentTypes = (extra.contentTypes ?? allTypes) as string[];
+  const assets = extra.assets ?? {
+    ...(contentTypes.includes("NOTES") ? { noteIds: ["note-root", "note-shared"] } : {}),
+    ...(contentTypes.includes("MISTAKES") ? { mistakeIds: ["mistake-one", "mistake-two"] } : {}),
+  };
+  return parseReviewSheetRequest({
+    title: "  期末  复习单 ", subjectId: "subject-canonical", nodeIds: ["child-b", "root", "child-a"], contentTypes: allTypes, ...extra, assets,
+  }, "preview");
+};
 const failure = (code: string, status: number) => (error: unknown) => {
   assert.ok(error instanceof ReviewSheetFailure);
   assert.equal(error.code, code);
@@ -74,6 +81,10 @@ test("review sheet request enforces semantic combinations and PDF digest format"
     { subjectId: "subject-canonical", nodeIds: ["root"], contentTypes: ["ANSWERS_AND_EXPLANATIONS"] },
     { subjectId: "subject-canonical", nodeIds: ["root"], contentTypes: ["DEFINITIONS"], answerPlacement: "AT_END" },
     { subjectId: "subject-canonical", nodeIds: ["root"], contentTypes: ["DEFINITIONS"], handwritingSpace: true },
+    { subjectId: "subject-canonical", nodeIds: ["root"], contentTypes: ["NOTES"] },
+    { subjectId: "subject-canonical", nodeIds: ["root"], contentTypes: ["NOTES"], assets: { noteIds: [] } },
+    { subjectId: "subject-canonical", nodeIds: ["root"], contentTypes: ["MISTAKES", "MISTAKE_REASONS"] },
+    { subjectId: "subject-canonical", nodeIds: ["root"], contentTypes: ["MISTAKES"], assets: { mistakeIds: [] } },
   ]) assert.throws(() => parseReviewSheetRequest(input, "preview"), failure("REVIEW_SHEET_SELECTION_INVALID", 422));
   const base = { subjectId: "subject-canonical", nodeIds: ["root"], contentTypes: ["DEFINITIONS"] };
   assert.throws(() => parseReviewSheetRequest(base, "pdf"), failure("INVALID_REQUEST", 400));
@@ -116,6 +127,7 @@ test("review sheet digest is stable across property/order noise and changes with
   };
   const again = parseReviewSheetRequest({
     contentTypes: [...allTypes].reverse(), nodeIds: ["child-b", "root", "child-a"], subjectId: "subject-canonical", title: "  期末  复习单 ",
+    assets: { noteIds: ["note-root", "note-shared"], mistakeIds: ["mistake-one", "mistake-two"] },
   }, "preview");
   const second = compileReviewSheet(reordered, again);
   assert.equal(second.sourceDigest, first.sourceDigest);
@@ -143,10 +155,13 @@ test("review sheet explicit asset filters only accept owned active selects linke
 test("review sheet handles empty selections, missing published content and oversized answer payloads", () => {
   const parsed = selection({ nodeIds: ["empty"], contentTypes: ["DEFINITIONS"] });
   assert.throws(() => compileReviewSheet(source(), parsed), failure("REVIEW_SHEET_EMPTY", 422));
-  assert.throws(() => compileReviewSheet(source(), selection({ nodeIds: ["empty"], contentTypes: ["DEFINITIONS", "FORMULAS", "PERSONAL_UNDERSTANDINGS", "NOTES", "MISTAKES"] })), failure("REVIEW_SHEET_EMPTY", 422));
-  const missing = compileReviewSheet(source(), selection({ nodeIds: ["only-definition"], contentTypes: ["DEFINITIONS", "FORMULAS", "PERSONAL_UNDERSTANDINGS", "NOTES", "MISTAKES"] }));
+  assert.throws(() => compileReviewSheet(source(), selection({ nodeIds: ["empty"], contentTypes: ["DEFINITIONS", "FORMULAS", "PERSONAL_UNDERSTANDINGS"] })), failure("REVIEW_SHEET_EMPTY", 422));
+  const missing = compileReviewSheet(source(), selection({ nodeIds: ["only-definition"], contentTypes: ["DEFINITIONS", "FORMULAS", "PERSONAL_UNDERSTANDINGS"] }));
   assert.deepEqual(missing.sections[0].blocks.map(block => block.id), ["definition:only-definition"]);
-  assert.deepEqual(new Set(missing.warnings.map(warning => warning.code)), new Set(["NO_PUBLISHED_FORMULA", "NO_PERSONAL_UNDERSTANDING", "NO_LINKED_NOTES", "NO_LINKED_MISTAKES"]));
+  assert.deepEqual(new Set(missing.warnings.map(warning => warning.code)), new Set(["NO_PUBLISHED_FORMULA", "NO_PERSONAL_UNDERSTANDING"]));
+  const mixed = compileReviewSheet(source(), selection({ nodeIds: ["root", "empty"], contentTypes: ["NOTES", "MISTAKES"] }));
+  assert.ok(mixed.warnings.some(warning => warning.code === "NO_LINKED_NOTES" && warning.nodeId === "empty"));
+  assert.ok(mixed.warnings.some(warning => warning.code === "NO_LINKED_MISTAKES" && warning.nodeId === "empty"));
   const huge = source();
   huge.mistakes[0].answer = { originalAnswer: "a".repeat(120_000), explanation: "b".repeat(120_001) };
   assert.throws(() => compileReviewSheet(huge, selection()), failure("REVIEW_SHEET_TOO_LARGE", 422));
