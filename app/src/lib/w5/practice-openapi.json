@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "KnowFlow W5 shared practice and material intake",
-    "version": "0.4.0-candidate"
+    "title": "KnowFlow W5 shared practice, material intake and RC2 review sheets",
+    "version": "0.5.0-rc2-candidate"
   },
   "security": [
     {
@@ -3134,6 +3134,237 @@
           }
         }
       }
+    },
+    "/api/v1/review-sheets/preview": {
+      "post": {
+        "operationId": "previewKnowledgeReviewSheet",
+        "tags": [
+          "review-sheets"
+        ],
+        "summary": "Structured preview and sourceDigest; no database writes or generated file.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewSheetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Structured preview and sourceDigest; no database writes or generated file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewSheetPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/review-sheets/pdf": {
+      "post": {
+        "operationId": "generateKnowledgeReviewSheetPdf",
+        "tags": [
+          "review-sheets"
+        ],
+        "summary": "Recompiles the current canonical sources, verifies sourceDigest, and returns a downloadable PDF.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewSheetPdfRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recompiles the current canonical sources, verifies sourceDigest, and returns a downloadable PDF.",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3169,7 +3400,13 @@
                   "INCOMPLETE_REQUIRED_FIGURES",
                   "MISTAKE_NOT_ELIGIBLE",
                   "CATALOG_SCOPE_INVALID",
-                  "MISTAKE_HISTORY_RETAINED"
+                  "MISTAKE_HISTORY_RETAINED",
+                  "AUTH_REQUIRED",
+                  "REVIEW_SHEET_STALE",
+                  "REVIEW_SHEET_EMPTY",
+                  "REVIEW_SHEET_SELECTION_INVALID",
+                  "REVIEW_SHEET_SOURCE_UNAVAILABLE",
+                  "REVIEW_SHEET_TOO_LARGE"
                 ]
               },
               "message": {
@@ -5080,6 +5317,420 @@
         },
         "required": [
           "expectedRevision"
+        ],
+        "additionalProperties": false
+      },
+      "ReviewSheetContentType": {
+        "type": "string",
+        "enum": [
+          "DEFINITIONS",
+          "FORMULAS",
+          "PERSONAL_UNDERSTANDINGS",
+          "NOTES",
+          "MISTAKES",
+          "MISTAKE_REASONS",
+          "ANSWERS_AND_EXPLANATIONS"
+        ]
+      },
+      "ReviewSheetAnswerPlacement": {
+        "type": "string",
+        "enum": [
+          "AFTER_EACH_QUESTION",
+          "AT_END"
+        ]
+      },
+      "ReviewSheetWarningCode": {
+        "type": "string",
+        "enum": [
+          "NO_PUBLISHED_DEFINITION",
+          "NO_PUBLISHED_FORMULA",
+          "NO_PERSONAL_UNDERSTANDING",
+          "NO_LINKED_NOTES",
+          "NO_LINKED_MISTAKES",
+          "MISSING_MISTAKE_REASON",
+          "MISSING_ANSWER_OR_EXPLANATION"
+        ]
+      },
+      "ReviewSheetAnswer": {
+        "type": "object",
+        "properties": {
+          "originalAnswer": {
+            "type": "string"
+          },
+          "explanation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "originalAnswer",
+          "explanation"
+        ],
+        "additionalProperties": false
+      },
+      "ReviewSheetBlock": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "DEFINITION",
+              "FORMULA",
+              "PERSONAL_UNDERSTANDING",
+              "NOTE",
+              "MISTAKE"
+            ]
+          },
+          "nodeId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "body": {
+            "type": "string"
+          },
+          "assetId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "linkedNodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 0
+          },
+          "personalReason": {
+            "type": "string"
+          },
+          "answer": {
+            "$ref": "#/components/schemas/ReviewSheetAnswer"
+          },
+          "questionNumber": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "nodeId",
+          "body"
+        ],
+        "additionalProperties": false
+      },
+      "ReviewSheetWarning": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ReviewSheetWarningCode"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "nodeId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "assetId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "ReviewSheetAnswerAppendixEntry": {
+        "type": "object",
+        "properties": {
+          "originalAnswer": {
+            "type": "string"
+          },
+          "explanation": {
+            "type": "string"
+          },
+          "questionNumber": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "assetId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "nodeId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "originalAnswer",
+          "explanation",
+          "questionNumber",
+          "assetId",
+          "nodeId"
+        ],
+        "additionalProperties": false
+      },
+      "ReviewSheetSection": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewSheetBlock"
+            },
+            "minItems": 0
+          }
+        },
+        "required": [
+          "nodeId",
+          "title",
+          "blocks"
+        ],
+        "additionalProperties": false
+      },
+      "ReviewSheetRequest": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 180
+          },
+          "subjectId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "nodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 32,
+            "uniqueItems": true
+          },
+          "assets": {
+            "type": "object",
+            "properties": {
+              "noteIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 0,
+                "maxItems": 200,
+                "uniqueItems": true
+              },
+              "mistakeIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 0,
+                "maxItems": 200,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "noteIds",
+              "mistakeIds"
+            ],
+            "additionalProperties": false
+          },
+          "contentTypes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewSheetContentType"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "answerPlacement": {
+            "$ref": "#/components/schemas/ReviewSheetAnswerPlacement"
+          },
+          "handwritingSpace": {
+            "type": "boolean"
+          },
+          "sourceDigest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "subjectId",
+          "nodeIds",
+          "contentTypes"
+        ],
+        "additionalProperties": false,
+        "description": "Owner comes only from the session. nodeIds are distinct published W4 node IDs (1..32). assets are optional restrictive filters; omit either ID array or both to include all eligible linked assets. contentTypes output order is canonicalized by the server. answerPlacement defaults to AFTER_EACH_QUESTION and handwritingSpace defaults to false. Missing personal content produces warnings, not fabricated content. Ordinary W3 mistakes do not supply guessed answers."
+      },
+      "ReviewSheetPdfRequest": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 180
+          },
+          "subjectId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "nodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 32,
+            "uniqueItems": true
+          },
+          "assets": {
+            "type": "object",
+            "properties": {
+              "noteIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 0,
+                "maxItems": 200,
+                "uniqueItems": true
+              },
+              "mistakeIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 0,
+                "maxItems": 200,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "noteIds",
+              "mistakeIds"
+            ],
+            "additionalProperties": false
+          },
+          "contentTypes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewSheetContentType"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "answerPlacement": {
+            "$ref": "#/components/schemas/ReviewSheetAnswerPlacement"
+          },
+          "handwritingSpace": {
+            "type": "boolean"
+          },
+          "sourceDigest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "subjectId",
+          "nodeIds",
+          "contentTypes",
+          "sourceDigest"
+        ],
+        "additionalProperties": false,
+        "description": "Same selection as the latest preview plus its required sourceDigest. Refuses a stale or forged digest with 409 REVIEW_SHEET_STALE. No persistent job is created."
+      },
+      "ReviewSheetPreview": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subjectId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "catalogVersionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "catalogVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "answerPlacement": {
+            "$ref": "#/components/schemas/ReviewSheetAnswerPlacement"
+          },
+          "handwritingSpace": {
+            "type": "boolean"
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewSheetSection"
+            },
+            "minItems": 0
+          },
+          "answerAppendix": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewSheetAnswerAppendixEntry"
+            },
+            "minItems": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewSheetWarning"
+            },
+            "minItems": 0
+          },
+          "sourceDigest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "title",
+          "subjectId",
+          "catalogVersionId",
+          "catalogVersion",
+          "answerPlacement",
+          "handwritingSpace",
+          "sections",
+          "answerAppendix",
+          "warnings",
+          "sourceDigest"
         ],
         "additionalProperties": false
       }

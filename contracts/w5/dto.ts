@@ -124,3 +124,64 @@ export type FormalQuestionSet = {
 export type MistakeReturn = { itemId: string; attemptRevision: Revision; judgmentRevision: Revision; subjectId: string; catalogVersion: string; nodeIds: string[] };
 export type MistakeReturnProvenance = { source: AssetRef; itemId: string; setId: string; setRevision: Revision; attemptId: string; attemptRevision: Revision; judgmentId: string; judgmentRevision: Revision; referenceRevision: Revision; subjectId: string; catalogVersion: string; nodeIds: string[] };
 export type MistakeReturnReceipt = { mistakeId: string; created: boolean; provenance: MistakeReturnProvenance };
+
+// RC2-B05 首页知识点复习单。无持久化任务/历史；两步均为已认证本人的只读聚合。
+// 来源是当前 PUBLISHED W4 目录与 W3 canonical AccountNote/AccountUnderstanding/AccountMistake。
+// 只有 revision=1 的 w5-mistake-return 不可变回执可提供参考答案/解析；普通 W3 错题不得猜测答案。
+export type ReviewSheetContentType =
+  | 'DEFINITIONS' | 'FORMULAS' | 'PERSONAL_UNDERSTANDINGS' | 'NOTES'
+  | 'MISTAKES' | 'MISTAKE_REASONS' | 'ANSWERS_AND_EXPLANATIONS';
+export type ReviewSheetAnswerPlacement = 'AFTER_EACH_QUESTION' | 'AT_END';
+export type ReviewSheetWarningCode =
+  | 'NO_PUBLISHED_DEFINITION' | 'NO_PUBLISHED_FORMULA' | 'NO_PERSONAL_UNDERSTANDING'
+  | 'NO_LINKED_NOTES' | 'NO_LINKED_MISTAKES' | 'MISSING_MISTAKE_REASON'
+  | 'MISSING_ANSWER_OR_EXPLANATION';
+export type ReviewSheetErrorCode =
+  | 'REVIEW_SHEET_STALE' | 'REVIEW_SHEET_EMPTY' | 'REVIEW_SHEET_SELECTION_INVALID'
+  | 'REVIEW_SHEET_SOURCE_UNAVAILABLE' | 'REVIEW_SHEET_TOO_LARGE';
+
+/** Explicit asset IDs are optional filters over the selected nodes; omit (or pass []) to include all eligible linked assets. */
+export type ReviewSheetRequest = {
+  title?: string; // normalized whitespace, max 180 characters; omitted/blank uses a server-generated title
+  subjectId: string;
+  nodeIds: string[]; // 1..32 distinct published W4 node IDs; the original selection order is pinned for sourceDigest
+  assets?: { noteIds: string[]; mistakeIds: string[] }; // each 0..200 distinct IDs; never another owner's IDs
+  contentTypes: ReviewSheetContentType[]; // canonical output order is fixed by the server
+  answerPlacement?: ReviewSheetAnswerPlacement; // default AFTER_EACH_QUESTION
+  handwritingSpace?: boolean; // default false; only allowed when MISTAKES is selected
+};
+/** PDF call is a second stateless render: pass the digest from the latest preview to prevent stale confirmation. */
+export type ReviewSheetPdfRequest = ReviewSheetRequest & { sourceDigest: string };
+export type ReviewSheetAnswer = { originalAnswer: string; explanation: string };
+export type ReviewSheetBlock = {
+  id: string;
+  type: 'DEFINITION' | 'FORMULA' | 'PERSONAL_UNDERSTANDING' | 'NOTE' | 'MISTAKE';
+  nodeId: string;
+  body: string;
+  assetId?: string;
+  revision?: Revision;
+  title?: string;
+  linkedNodeIds?: string[];
+  personalReason?: string;
+  answer?: ReviewSheetAnswer;
+  questionNumber?: Revision;
+};
+export type ReviewSheetWarning = { code: ReviewSheetWarningCode; message: string; nodeId?: string; assetId?: string };
+export type ReviewSheetAnswerAppendixEntry = ReviewSheetAnswer & { questionNumber: Revision; assetId: string; nodeId: string };
+export type ReviewSheetSection = {
+  nodeId: string;
+  title: string;
+  blocks: ReviewSheetBlock[];
+};
+export type ReviewSheetPreview = {
+  title: string;
+  subjectId: string; // canonical W3 Subject.id resolved server-side from the published catalog
+  catalogVersionId: string;
+  catalogVersion: Revision;
+  answerPlacement: ReviewSheetAnswerPlacement;
+  handwritingSpace: boolean;
+  sections: ReviewSheetSection[];
+  answerAppendix: ReviewSheetAnswerAppendixEntry[]; // only for AT_END; answers are absent from MISTAKE blocks
+  warnings: ReviewSheetWarning[];
+  sourceDigest: string; // 64 lowercase hex; computed from canonical preview content excluding this digest
+};

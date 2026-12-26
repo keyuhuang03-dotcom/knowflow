@@ -72,15 +72,16 @@ img { max-width: 100%; max-height: 210mm; display: block; break-inside: avoid; }
 </style><h1>${escape(input.title)}</h1>${questions}${appendix}</html>`;
 }
 
-export async function renderPdf(input, { browser, tempRoot, latex, image }) {
+/** Low-level A4 renderer. Callers must supply complete, escaped HTML. */
+export async function renderHtmlPdf(html, { browser, tempRoot }) {
   const work = await mkdtemp(join(tempRoot, "w5-pdf-"));
   try {
-    const html = join(work, "input.html");
+    const input = join(work, "input.html");
     const pdf = join(work, "export.pdf");
-    await writeFile(html, exportHtml(input, { latex, image }));
+    await writeFile(input, html);
     await run(browser, ["--headless", "--disable-gpu", "--disable-background-networking",
       "--no-first-run", "--no-pdf-header-footer", `--user-data-dir=${join(work, "profile")}`,
-      `--print-to-pdf=${pdf}`, pathToFileURL(html).href], { timeout: 25000, windowsHide: true });
+      `--print-to-pdf=${pdf}`, pathToFileURL(input).href], { timeout: 25000, windowsHide: true });
     if ((await stat(pdf)).size > 20 * 1024 * 1024) throw new Error("PDF exceeds candidate size limit");
     const bytes = await readFile(pdf);
     if (!bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error("Missing PDF signature");
@@ -88,4 +89,8 @@ export async function renderPdf(input, { browser, tempRoot, latex, image }) {
   } finally {
     await rm(work, { recursive: true, force: true, maxRetries: 5 });
   }
+}
+
+export async function renderPdf(input, { browser, tempRoot, latex, image }) {
+  return renderHtmlPdf(exportHtml(input, { latex, image }), { browser, tempRoot });
 }

@@ -41,7 +41,7 @@ type PracticeRuntime = {
 
 const runtimeKey = Symbol.for('knowflow.w5.practice.runtime')
 
-function defaultBrowser() {
+export function defaultBrowser() {
   const configured = process.env.W5_BROWSER?.trim()
   if (configured) return configured
   const candidates = process.platform === 'win32'

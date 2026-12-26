@@ -7,7 +7,7 @@ const list = (items, minItems = 0) => ({ type: "array", items, minItems });
 const record = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const nullable = schema => ({ anyOf: [schema, { type: "null" }] });
 const schemas = {
-  Error: record({ error: record({ code: enumeration("INVALID_REQUEST", "SESSION_INVALID", "RESOURCE_NOT_FOUND", "NO_ELIGIBLE_QUESTIONS", "ASSET_RULES_UNAVAILABLE", "REVISION_CONFLICT", "IDEMPOTENCY_CONFLICT", "INVALID_STATE", "EXPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "FILE_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE", "LIVE_AI_NOT_ENABLED", "INCOMPLETE_REQUIRED_FIGURES", "MISTAKE_NOT_ELIGIBLE", "CATALOG_SCOPE_INVALID", "MISTAKE_HISTORY_RETAINED"), message: text, requestId: text }) }),
+  Error: record({ error: record({ code: enumeration("INVALID_REQUEST", "SESSION_INVALID", "RESOURCE_NOT_FOUND", "NO_ELIGIBLE_QUESTIONS", "ASSET_RULES_UNAVAILABLE", "REVISION_CONFLICT", "IDEMPOTENCY_CONFLICT", "INVALID_STATE", "EXPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "FILE_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE", "LIVE_AI_NOT_ENABLED", "INCOMPLETE_REQUIRED_FIGURES", "MISTAKE_NOT_ELIGIBLE", "CATALOG_SCOPE_INVALID", "MISTAKE_HISTORY_RETAINED", "AUTH_REQUIRED", "REVIEW_SHEET_STALE", "REVIEW_SHEET_EMPTY", "REVIEW_SHEET_SELECTION_INVALID", "REVIEW_SHEET_SOURCE_UNAVAILABLE", "REVIEW_SHEET_TOO_LARGE"), message: text, requestId: text }) }),
   Block: record({ kind: enumeration("text", "latex", "image"), value: text }),
   AssetRef: record({ kind: enumeration("mistake", "question-set", "understanding", "note"), id: text, revision: rev }),
   MistakeReturn: record({ itemId: text, attemptRevision: rev, judgmentRevision: rev, subjectId: text, catalogVersion: text, nodeIds: { ...list(text, 1), maxItems: 3, uniqueItems: true } }),
@@ -141,7 +141,53 @@ paths["/api/v1/practice/attempts/{id}/mistakes"].post.responses[200] = {
   responses: { 200: { description: "Latest practice-set revisions owned by the caller", content: media(record({ data: record({ items: list(ref("Set")) }) })) } },
 };
 
+// RC2-B05: owner-scoped, stateless knowledge review sheet. Source content is never accepted
+// from the request. The PDF operation recompiles canonical sources and refuses a stale digest.
+const reviewSheetContentTypes = enumeration("DEFINITIONS", "FORMULAS", "PERSONAL_UNDERSTANDINGS", "NOTES", "MISTAKES", "MISTAKE_REASONS", "ANSWERS_AND_EXPLANATIONS");
+const reviewSheetWarningCodes = enumeration("NO_PUBLISHED_DEFINITION", "NO_PUBLISHED_FORMULA", "NO_PERSONAL_UNDERSTANDING", "NO_LINKED_NOTES", "NO_LINKED_MISTAKES", "MISSING_MISTAKE_REASON", "MISSING_ANSWER_OR_EXPLANATION");
+const reviewSheetAnswer = record({ originalAnswer: { type: "string" }, explanation: { type: "string" } });
+const reviewSheetBlock = record({
+  id: text, type: enumeration("DEFINITION", "FORMULA", "PERSONAL_UNDERSTANDING", "NOTE", "MISTAKE"), nodeId: text,
+  body: { type: "string" }, assetId: text, revision: rev, title: text, linkedNodeIds: list(text),
+  personalReason: { type: "string" }, answer: ref("ReviewSheetAnswer"), questionNumber: rev,
+}, ["id", "type", "nodeId", "body"]);
+const reviewSheetWarning = record({ code: ref("ReviewSheetWarningCode"), message: text, nodeId: text, assetId: text }, ["code", "message"]);
+const reviewSheetRequestProperties = {
+  title: { type: "string", maxLength: 180 }, subjectId: text, nodeIds: { ...list(text, 1), maxItems: 32, uniqueItems: true },
+  assets: record({ noteIds: { ...list(text), maxItems: 200, uniqueItems: true }, mistakeIds: { ...list(text), maxItems: 200, uniqueItems: true } }),
+  contentTypes: { ...list(ref("ReviewSheetContentType"), 1), uniqueItems: true }, answerPlacement: ref("ReviewSheetAnswerPlacement"),
+  handwritingSpace: { type: "boolean" }, sourceDigest: { type: "string", pattern: "^[a-f0-9]{64}$" },
+};
+const reviewSheetSchemas = {
+  ReviewSheetContentType: reviewSheetContentTypes,
+  ReviewSheetAnswerPlacement: enumeration("AFTER_EACH_QUESTION", "AT_END"),
+  ReviewSheetWarningCode: reviewSheetWarningCodes,
+  ReviewSheetAnswer: reviewSheetAnswer,
+  ReviewSheetBlock: reviewSheetBlock,
+  ReviewSheetWarning: reviewSheetWarning,
+  ReviewSheetAnswerAppendixEntry: record({ ...reviewSheetAnswer.properties, questionNumber: rev, assetId: text, nodeId: text }),
+  ReviewSheetSection: record({ nodeId: text, title: text, blocks: list(ref("ReviewSheetBlock")) }),
+  ReviewSheetRequest: { ...record(reviewSheetRequestProperties, ["subjectId", "nodeIds", "contentTypes"]), description: "Owner comes only from the session. nodeIds are distinct published W4 node IDs (1..32). assets are optional restrictive filters; omit either ID array or both to include all eligible linked assets. contentTypes output order is canonicalized by the server. answerPlacement defaults to AFTER_EACH_QUESTION and handwritingSpace defaults to false. Missing personal content produces warnings, not fabricated content. Ordinary W3 mistakes do not supply guessed answers." },
+  ReviewSheetPdfRequest: { ...record(reviewSheetRequestProperties, ["subjectId", "nodeIds", "contentTypes", "sourceDigest"]), description: "Same selection as the latest preview plus its required sourceDigest. Refuses a stale or forged digest with 409 REVIEW_SHEET_STALE. No persistent job is created." },
+  ReviewSheetPreview: record({
+    title: text, subjectId: text, catalogVersionId: text, catalogVersion: rev,
+    answerPlacement: ref("ReviewSheetAnswerPlacement"), handwritingSpace: { type: "boolean" },
+    sections: list(ref("ReviewSheetSection")), answerAppendix: list(ref("ReviewSheetAnswerAppendixEntry")), warnings: list(ref("ReviewSheetWarning")),
+    sourceDigest: { type: "string", pattern: "^[a-f0-9]{64}$" },
+  }, ["title", "subjectId", "catalogVersionId", "catalogVersion", "answerPlacement", "handwritingSpace", "sections", "answerAppendix", "warnings", "sourceDigest"]),
+};
+for (const [action, operationId, input, output, status, description] of [
+  ["preview", "previewKnowledgeReviewSheet", "ReviewSheetRequest", "ReviewSheetPreview", 200, "Structured preview and sourceDigest; no database writes or generated file."],
+  ["pdf", "generateKnowledgeReviewSheetPdf", "ReviewSheetPdfRequest", "PDF", 200, "Recompiles the current canonical sources, verifies sourceDigest, and returns a downloadable PDF."],
+]) {
+  const responses = Object.fromEntries([400, 401, 404, 408, 409, 413, 422, 503].map(code => [code, { description: "Error envelope", content: media(ref("Error")) }]));
+  responses[status] = { description, ...(output === "PDF"
+    ? { headers: { "Content-Disposition": { schema: text } }, content: { "application/pdf": { schema: { type: "string", format: "binary" } } } }
+    : { content: media(ref(output)) }) };
+  paths[`/api/v1/review-sheets/${action}`] = { post: { operationId, tags: ["review-sheets"], summary: description, requestBody: { required: true, content: media(ref(input)) }, responses } };
+}
+
 writeFileSync(new URL("openapi.json", import.meta.url), JSON.stringify({
-  openapi: "3.1.0", info: { title: "KnowFlow W5 shared practice and material intake", version: "0.4.0-candidate" },
-  security: [{ bearer: [] }], paths, components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } }, schemas: { ...schemas, ...materialSchemas } },
+  openapi: "3.1.0", info: { title: "KnowFlow W5 shared practice, material intake and RC2 review sheets", version: "0.5.0-rc2-candidate" },
+  security: [{ bearer: [] }], paths, components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } }, schemas: { ...schemas, ...materialSchemas, ...reviewSheetSchemas } },
 }, null, 2) + "\n");
