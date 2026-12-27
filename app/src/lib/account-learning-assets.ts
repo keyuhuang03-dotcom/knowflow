@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { getKnowledgeRuntime } from "./w4/runtime";
@@ -17,6 +17,8 @@ type Tx = Prisma.TransactionClient;
 const safeId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const limits = { body: 16000, title: 180 };
 const MAX_LINKS = 32;
+const MAX_NOTE_IMAGES = 6;
+const attachmentIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
 class AssetError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -49,6 +51,42 @@ function bodyOf(value: unknown) {
     fail(400, "INVALID_REQUEST", "body must be non-blank and at most 16000 characters");
   }
   return value;
+}
+function noteBodyOf(value: unknown) {
+  if (typeof value !== "string" || value.length > limits.body) {
+    fail(400, "INVALID_REQUEST", "note body must be text of at most 16000 characters");
+  }
+  return value.trim() ? value : "";
+}
+function attachmentIdsOf(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > MAX_NOTE_IMAGES ||
+      value.some(id => typeof id !== "string" || !attachmentIdPattern.test(id)) ||
+      new Set(value).size !== value.length) {
+    fail(400, "INVALID_REQUEST", "attachmentIds must contain at most six unique image ids in page order");
+  }
+  return value as string[];
+}
+function assertNoteContent(body: string, attachmentIds: string[]) {
+  if (!body.trim() && !attachmentIds.length) fail(400, "INVALID_REQUEST", "note requires text or at least one image");
+}
+async function assertNoteAttachments(tx: Tx, userId: string, ids: string[]) {
+  if (!ids.length) return;
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM Attachment WHERE userId=${userId} AND id IN (${Prisma.join(ids)})
+      AND state='READY' AND mimeType IN ('image/jpeg','image/png','image/webp')`;
+  if (rows.length !== ids.length) fail(404, "RESOURCE_NOT_FOUND", "one or more note images are unavailable");
+}
+async function noteAttachments(tx: Tx | typeof prisma, id: string, userId: string) {
+  return (await tx.$queryRaw<{ attachmentId: string }[]>`
+    SELECT attachmentId FROM AccountNoteAttachment WHERE noteId=${id} AND userId=${userId} ORDER BY position`)
+    .map(row => row.attachmentId);
+}
+async function replaceNoteAttachments(tx: Tx, id: string, userId: string, ids: string[]) {
+  await tx.$executeRaw`DELETE FROM AccountNoteAttachment WHERE noteId=${id} AND userId=${userId}`;
+  for (const [position, attachmentId] of ids.entries()) {
+    await tx.$executeRaw`INSERT INTO AccountNoteAttachment(noteId,userId,attachmentId,position)
+      VALUES (${id},${userId},${attachmentId},${position})`;
+  }
 }
 function titleOf(value: unknown) {
   if (value === null) return null;
@@ -97,7 +135,7 @@ async function noteLinks(tx: Tx | typeof prisma, id: string) {
   return (await tx.$queryRaw<Array<{ nodeId: string }>>`
     SELECT nodeId FROM AccountNoteNode WHERE noteId = ${id} ORDER BY nodeId`).map((row) => row.nodeId);
 }
-function publicAsset(kind: Kind, row: Row, nodeIds: string[]) {
+function publicAsset(kind: Kind, row: Row, nodeIds: string[], attachmentIds: string[] = []) {
   const base = {
     id: row.id, kind, subjectId: row.subjectId, status: "saved",
     createdAt: row.createdAt, updatedAt: row.updatedAt, revision: row.revision,
@@ -108,18 +146,19 @@ function publicAsset(kind: Kind, row: Row, nodeIds: string[]) {
     source: row.source ?? null, reviewStatus: row.reviewStatus ?? "pending", nodeIds,
     ...getKnowledgeRuntime().service.readAssetGraphState(String(row.subjectId), nodeIds),
   };
-  if (kind === "note") return { ...base, title: row.title ?? null, body: row.body ?? "", text: row.body ?? "", nodeIds,
+  if (kind === "note") return { ...base, title: row.title ?? null, body: row.body ?? "", text: row.body ?? "", nodeIds, attachmentIds,
     ...getKnowledgeRuntime().service.readAssetGraphState(String(row.subjectId), nodeIds) };
   return { ...base, title: null, body: row.body ?? "", text: row.body ?? "", nodeIds,
     ...getKnowledgeRuntime().service.readAssetGraphState(String(row.subjectId), nodeIds) };
 }
 async function history(tx: Tx, kind: Kind, row: Row, nodeIds: string[], event: string) {
   const snapshot = JSON.stringify({
-    schemaVersion: 2, id: row.id, kind, userId: row.userId, subjectId: row.subjectId,
+    schemaVersion: kind === "note" ? 3 : 2, id: row.id, kind, userId: row.userId, subjectId: row.subjectId,
     title: row.title ?? null, body: row.body ?? row.content ?? "", userNote: row.userNote ?? null,
     userWork: row.userWork ?? null, source: row.source ?? null,
     reviewStatus: row.reviewStatus ?? null, createdAt: row.createdAt, updatedAt: row.updatedAt,
     deletedAt: row.deletedAt, revision: row.revision, knowledgeNodeIds: [...nodeIds].sort(),
+    ...(kind === "note" ? { attachmentIds: await noteAttachments(tx, row.id, row.userId) } : {}),
   });
   if (kind === "mistake") {
     await tx.$executeRaw`INSERT INTO AccountMistakeHistory
@@ -144,7 +183,7 @@ async function listAll(userId: string, subjectId: string) {
     WHERE userId=${userId} AND subjectId=${subjectId} AND deletedAt IS NULL ORDER BY createdAt,id`;
   const assets = await Promise.all([
     ...mistakes.map(async (row) => publicAsset("mistake", row, await mistakeLinks(prisma, row.id))),
-    ...notes.map(async (row) => publicAsset("note", row, await noteLinks(prisma, row.id))),
+    ...notes.map(async (row) => publicAsset("note", row, await noteLinks(prisma, row.id), await noteAttachments(prisma, row.id, userId))),
     ...understandings.map((row) => publicAsset("understanding", row, [String(row.nodeId)])),
   ]);
   return assets;
@@ -168,25 +207,53 @@ async function aliveUnderstanding(tx: Tx, userId: string, id: string) {
   return row;
 }
 
-async function createNote(userId: string, input: Record<string, unknown>) {
-  const body = bodyOf(input.body);
+async function createNote(userId: string, input: Record<string, unknown>, key: string | null) {
+  const body = input.body === undefined ? "" : noteBodyOf(input.body);
   const title = input.title === undefined ? null : titleOf(input.title);
   const nodeIds = nodeIdsOf(input.nodeIds) ?? [];
-  const row = await prisma.$transaction(async (tx) => {
+  const attachmentIds = input.attachmentIds === undefined ? [] : attachmentIdsOf(input.attachmentIds);
+  assertNoteContent(body, attachmentIds);
+  if ((key !== null && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(key)) || (attachmentIds.length && !key)) {
+    fail(400, "INVALID_REQUEST", "valid Idempotency-Key is required for image notes");
+  }
+  const id = randomUUID();
+  const requestHash = createHash("sha256").update(JSON.stringify({
+    subjectId: input.subjectId, title, body, nodeIds, attachmentIds,
+  })).digest("hex");
+  const result = await prisma.$transaction(async (tx) => {
+    if (key) {
+      // Reserve the scope before reading so concurrent creates cannot both insert.
+      const inserted = await tx.$executeRaw`INSERT INTO ClientOperation
+        (userId,operationId,kind,requestHash,resultKind,resultId)
+        VALUES (${userId},${key},'NOTE_CREATE',${requestHash},'NOTE',${id})
+        ON CONFLICT(userId,operationId) DO NOTHING`;
+      if (!inserted) {
+        const [prior] = await tx.$queryRaw<{ kind: string; requestHash: string; resultId: string }[]>`
+          SELECT kind,requestHash,resultId FROM ClientOperation WHERE userId=${userId} AND operationId=${key}`;
+        if (!prior || prior.kind !== "NOTE_CREATE" || prior.requestHash !== requestHash) {
+          fail(409, "IDEMPOTENCY_CONFLICT", "operation key already used with different content");
+        }
+        const row = await aliveNote(tx, userId, prior.resultId);
+        return { row, nodeIds: await noteLinks(tx, row.id), attachmentIds: await noteAttachments(tx, row.id, userId), replayed: true };
+      }
+    }
     const subjectId = await assertSubject(tx, input.subjectId);
     await assertNodes(tx, subjectId, nodeIds);
+    await assertNoteAttachments(tx, userId, attachmentIds);
     const [created] = await tx.$queryRaw<Row[]>`INSERT INTO AccountNote
       (id,userId,subjectId,title,body,createdAt,updatedAt,revision)
-      VALUES (${randomUUID()},${userId},${subjectId},${title},${body},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,1)
+      VALUES (${id},${userId},${subjectId},${title},${body},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,1)
       RETURNING *`;
     for (const nodeId of nodeIds) {
       await tx.$executeRaw`INSERT INTO AccountNoteNode(noteId,nodeId,createdAt)
         VALUES (${created.id},${nodeId},CURRENT_TIMESTAMP)`;
     }
+    await replaceNoteAttachments(tx, created.id, userId, attachmentIds);
     await history(tx, "note", created, nodeIds, "created");
-    return created;
+    return { row: created, nodeIds, attachmentIds, replayed: false };
   });
-  return Response.json({ data: publicAsset("note", row, nodeIds) }, { status: 201 });
+  return Response.json({ data: publicAsset("note", result.row, result.nodeIds, result.attachmentIds),
+    replayed: result.replayed }, { status: result.replayed ? 200 : 201 });
 }
 
 async function patchNote(userId: string, id: string, input: Record<string, unknown>) {
@@ -194,9 +261,11 @@ async function patchNote(userId: string, id: string, input: Record<string, unkno
   const hasTitle = Object.hasOwn(input, "title");
   const hasBody = Object.hasOwn(input, "body");
   const hasLinks = Object.hasOwn(input, "nodeIds");
-  if (!hasTitle && !hasBody && !hasLinks) fail(400, "INVALID_REQUEST", "no editable note fields supplied");
+  const hasAttachments = Object.hasOwn(input, "attachmentIds");
+  if (!hasTitle && !hasBody && !hasLinks && !hasAttachments) fail(400, "INVALID_REQUEST", "no editable note fields supplied");
   const patchTitle = hasTitle ? titleOf(input.title) : undefined;
-  const patchBody = hasBody ? bodyOf(input.body) : undefined;
+  const patchBody = hasBody ? noteBodyOf(input.body) : undefined;
+  const patchAttachments = hasAttachments ? attachmentIdsOf(input.attachmentIds) : undefined;
   const patchLinks = hasLinks ? nodeIdsOf(input.nodeIds, true)! : undefined;
   const result = await prisma.$transaction(async (tx) => {
     const active = await aliveNote(tx, userId, id);
@@ -205,9 +274,14 @@ async function patchNote(userId: string, id: string, input: Record<string, unkno
     const nextTitle = hasTitle ? patchTitle : active.title;
     const nextBody = hasBody ? patchBody : active.body;
     const nextLinks = patchLinks ?? oldLinks;
+    const oldAttachments = await noteAttachments(tx, id, userId);
+    const nextAttachments = patchAttachments ?? oldAttachments;
+    assertNoteContent(nextBody ?? "", nextAttachments);
+    if (patchAttachments) await assertNoteAttachments(tx, userId, patchAttachments);
     if (patchLinks) await assertNodes(tx, active.subjectId!, patchLinks);
-    if (nextTitle === active.title && nextBody === active.body && JSON.stringify(nextLinks) === JSON.stringify(oldLinks)) {
-      return { row: active, links: oldLinks, replay: true };
+    if (nextTitle === active.title && nextBody === active.body && JSON.stringify(nextLinks) === JSON.stringify(oldLinks) &&
+        JSON.stringify(nextAttachments) === JSON.stringify(oldAttachments)) {
+      return { row: active, links: oldLinks, attachmentIds: oldAttachments, replay: true };
     }
     const [updated] = await tx.$queryRaw<Row[]>`UPDATE AccountNote SET
       title=${nextTitle ?? null},body=${nextBody},updatedAt=CURRENT_TIMESTAMP,revision=revision+1
@@ -221,10 +295,11 @@ async function patchNote(userId: string, id: string, input: Record<string, unkno
           VALUES (${id},${nodeId},CURRENT_TIMESTAMP)`;
       }
     }
+    if (patchAttachments) await replaceNoteAttachments(tx, id, userId, nextAttachments);
     await history(tx, "note", updated, nextLinks, patchLinks ? "updated_with_links" : "updated");
-    return { row: updated, links: nextLinks, replay: false };
+    return { row: updated, links: nextLinks, attachmentIds: nextAttachments, replay: false };
   });
-  return Response.json({ data: publicAsset("note", result.row, result.links), replayed: result.replay });
+  return Response.json({ data: publicAsset("note", result.row, result.links, result.attachmentIds), replayed: result.replay });
 }
 
 async function createUnderstanding(userId: string, input: Record<string, unknown>) {
@@ -325,7 +400,7 @@ async function getAsset(userId: string, kind: Kind, id: string) {
     : kind === "note" ? await aliveNote(prisma, userId, id) : await aliveUnderstanding(prisma, userId, id);
   const links = kind === "mistake" ? await mistakeLinks(prisma, id)
     : kind === "note" ? await noteLinks(prisma, id) : [String((value as Row & { nodeId: string }).nodeId)];
-  return Response.json({ data: publicAsset(kind, value, links) });
+  return Response.json({ data: publicAsset(kind, value, links, kind === "note" ? await noteAttachments(prisma, id, userId) : []) });
 }
 
 async function getHistory(userId: string, kind: Kind, id: string) {
@@ -370,7 +445,7 @@ export async function handleAccountAssetRequest(request: Request, userId: string
       return Response.json({ data: { subjectId, assets: await listAll(userId, subjectId) } });
     }
     if (segments[0] === "notes") {
-      if (segments.length === 1 && method === "POST") return await createNote(userId, await readObject(request));
+      if (segments.length === 1 && method === "POST") return await createNote(userId, await readObject(request), request.headers.get("idempotency-key"));
       if (segments.length === 2 && method === "PATCH") return await patchNote(userId, segments[1], await readObject(request));
       if (segments.length === 2 && method === "DELETE") return await softDelete(userId, "note", segments[1], await readObject(request));
       if (segments.length === 3 && segments[2] === "history" && method === "GET") return await getHistory(userId, "note", segments[1]);

@@ -78,7 +78,7 @@ test("new, W1-upgrade, and already-applied R1 histories converge on one fixed ac
     assert.equal(apply(fresh, chain), chain.length);
     assert.equal(apply(upgraded, w1), 10);
     upgraded.exec("INSERT INTO User (id,name) VALUES ('w1-user','W1 fixture')");
-    assert.equal(apply(upgraded, chain), 7); // includes unified mistake links, immutable history, and V1.1 learning assets
+    assert.equal(apply(upgraded, chain), 8); // includes the additive RC2 note attachment migration
     assert.equal(upgraded.prepare("SELECT name FROM User WHERE id='w1-user'").get()?.name, "W1 fixture");
 
     assert.equal(apply(priorR1, adoptedR1), 12);
@@ -88,7 +88,7 @@ test("new, W1-upgrade, and already-applied R1 histories converge on one fixed ac
       INSERT INTO AccountSession (id,accountId,tokenHash,expiresAt,revokedAt)
         VALUES ('r1-session','r1-account','fixture-token-hash',2030000000000,1790000000000);
     `);
-    assert.equal(apply(priorR1, chain), 5); // includes unified mistake links, immutable history, and V1.1 learning assets
+    assert.equal(apply(priorR1, chain), 6); // includes the additive RC2 note attachment migration
     assert.equal(priorR1.prepare("SELECT userId FROM Account WHERE id='r1-account'").get()?.userId, "r1-user");
     assert.equal(priorR1.prepare("SELECT revokedAt FROM AccountSession WHERE id='r1-session'").get()?.revokedAt, 1790000000000);
 
@@ -103,4 +103,37 @@ test("new, W1-upgrade, and already-applied R1 histories converge on one fixed ac
   } finally {
     for (const db of [fresh, upgraded, priorR1, retiredDraft]) db.close();
   }
+});
+
+
+test("RC2 note attachments upgrade retains historical notes, six existing files' metadata and ownership", async () => {
+  const chain = await migrationChain();
+  const migration = "20261227090000_account_note_attachments";
+  assert.equal(chain.at(-1)?.name, migration);
+  const db = new DatabaseSync(":memory:");
+  try {
+    apply(db, chain.slice(0, -1));
+    db.exec(`
+      PRAGMA foreign_keys=ON;
+      INSERT INTO User(id,name) VALUES ('a','fixture owner'),('b','fixture other');
+      INSERT INTO Subject(id,name) VALUES ('math','fixture subject');
+      INSERT INTO AccountNote(id,userId,subjectId,body,updatedAt)
+        VALUES ('existing-note','a','math','preexisting text',CURRENT_TIMESTAMP);
+    `);
+    for (let i=0; i<6; i++) {
+      db.prepare(`INSERT INTO Attachment(id,userId,storageKey,mimeType,byteSize,sha256,state,updatedAt)
+        VALUES (?,'a',?,'image/png',67,?,'READY',CURRENT_TIMESTAMP)`).run("old-page-"+i, "old-page-"+i, "0".repeat(64));
+    }
+    const beforeNotes = db.prepare("SELECT * FROM AccountNote ORDER BY id").all();
+    const beforeAttachments = db.prepare("SELECT * FROM Attachment ORDER BY id").all();
+    assert.equal(apply(db, chain), 1);
+    assert.deepEqual(db.prepare("SELECT * FROM AccountNote ORDER BY id").all(), beforeNotes);
+    assert.deepEqual(db.prepare("SELECT * FROM Attachment ORDER BY id").all(), beforeAttachments);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM AccountNoteAttachment").get()?.n, 0);
+    db.exec("INSERT INTO AccountNoteAttachment VALUES ('existing-note','a','old-page-0',0)");
+    assert.throws(() => db.exec("INSERT INTO AccountNoteAttachment VALUES ('existing-note','b','old-page-1',1)"), /FOREIGN KEY/);
+    assert.throws(() => db.exec("INSERT INTO AccountNoteAttachment VALUES ('existing-note','a','old-page-1',0)"), /UNIQUE/);
+    assert.equal(apply(db, chain), 0);
+    inspect(db);
+  } finally { db.close(); }
 });

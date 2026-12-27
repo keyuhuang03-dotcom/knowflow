@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { randomUUID, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -72,11 +73,11 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     const data = ((await response.json()) as Json).data;
     return { token: data.accessToken as string, id: data.user.id as string };
   }
-  async function assetCall(method: string, pathAndQuery: string, auth: Auth | null, body?: unknown) {
+  async function assetCall(method: string, pathAndQuery: string, auth: Auth | null, body?: unknown, key?: string) {
     const [rawPath, query = ""] = pathAndQuery.split("?");
     const segments = rawPath.split("/").filter(Boolean);
     const url = `/api/v1/assets${rawPath ? "/" + rawPath : ""}${query ? "?" + query : ""}`;
-    const headers = auth ? writeHeaders(auth) : {};
+    const headers = { ...(auth ? writeHeaders(auth) : {}), ...(key ? { "idempotency-key": key } : {}) };
     const request = make(method, url, headers, body);
     const context: RouteContext = { params: Promise.resolve({ path: segments }) };
     const handler = assetsRoute[method as keyof typeof assetsRoute] as
@@ -413,6 +414,109 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     } finally { w4Mirror.close(); }
     assert.equal(await prisma.accountNote.count({ where: { userId: other.id } }), 0);
     assert.equal(await prisma.accountUnderstanding.count({ where: { userId: other.id } }), 0);
+
+    // RC2: use actual W2 upload + FILE_CHECK; retain all existing pages.
+    const attachmentRoot = join(dir, "attachments");
+    await mkdir(attachmentRoot);
+    process.env.W2_PRIVATE_ATTACHMENT_ROOT = attachmentRoot;
+    process.env.W3_AI_MODE = "archive-replay";
+    process.env.W3_AI_ISOLATED_STORE = join(dir, "w3-ai-replay.sqlite");
+    const intake = await import("../src/app/api/v1/[...intake]/route");
+    const ai = await import("../src/app/api/v1/ai-intake/[[...action]]/route");
+    const fileRoute = await import("../src/app/api/v1/attachments/[attachmentId]/content/route");
+    const intakeStore = await import("../src/lib/w2/intake-store.mjs");
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF5sAAAAASUVORK5CYII=", "base64");
+    async function upload(auth: Auth) {
+      const form = new FormData();
+      form.append("file", new File([png], "fixture.png", { type: "image/png" }));
+      const res = await intake.POST(new Request(BASE + "/api/v1/attachments", { method: "POST",
+        headers: { ...writeHeaders(auth), "idempotency-key": randomUUID() }, body: form }));
+      assert.equal(res.status, 201);
+      return (await res.json() as Json).data.attachmentId as string;
+    }
+    const pageIds: string[] = [];
+    for (let i = 0; i < 6; i++) pageIds.push(await upload(owner));
+    const foreign = await upload(other);
+    const batch = await intake.POST(make("POST", "/api/v1/intake-batches", {
+      ...writeHeaders(owner), "idempotency-key": randomUUID(),
+    }, { attachmentIds: pageIds }));
+    assert.equal(batch.status, 202);
+    const jobId = (await batch.json() as Json).data.jobId;
+    const w2db = intakeStore.open(w3Path);
+    try { assert.equal(await intakeStore.runOne(w2db, attachmentRoot), true); }
+    finally { w2db.close(); }
+    const done = await intake.GET(make("GET", "/api/v1/intake-jobs/" + jobId, bearer(owner)));
+    const completed = (await done.json() as Json).data;
+    assert.equal(completed.executionMode, "FILE_CHECK");
+    assert.equal(completed.status, "READY");
+    assert.deepEqual(completed.attachmentIds, pageIds);
+    const aiKey = randomUUID();
+    async function startAi(auth: Auth, id: string, key = aiKey) {
+      return ai.POST(make("POST", "/api/v1/ai-intake", { ...writeHeaders(auth), "idempotency-key": key },
+        { attachmentId: id }), { params: Promise.resolve({ action: [] }) });
+    }
+    const accepted = await startAi(owner, pageIds[0]);
+    assert.equal(accepted.status, 202);
+    const aiJob = (await accepted.json() as Json).data;
+    assert.equal(aiJob.status, "QUEUED");
+    const aiReplay = await startAi(owner, pageIds[0]);
+    assert.equal(aiReplay.status, 200);
+    assert.deepEqual((await aiReplay.json() as Json).data, aiJob);
+    assert.equal((await startAi(other, pageIds[0])).status, 404);
+    for (const id of pageIds.slice(1)) {
+      const response = await startAi(owner, id, randomUUID());
+      assert.equal(response.status, 202);
+      assert.equal((await response.json() as Json).data.status, "QUEUED");
+    }
+    const ids = [...pageIds].reverse();
+    const noteKey = randomUUID();
+    const request = { subjectId: subject.id, nodeIds: [NODE_A], attachmentIds: ids };
+    assert.equal((await assetCall("POST", "notes", owner, request)).status, 400);
+    assert.equal((await assetCall("POST", "notes", owner, { ...request, attachmentIds: [] }, randomUUID())).status, 400);
+    assert.equal((await assetCall("POST", "notes", owner, { ...request, attachmentIds: [ids[0], ids[0]] }, randomUUID())).status, 400);
+    const retryKey = randomUUID();
+    assert.equal((await assetCall("POST", "notes", owner, { ...request, attachmentIds: [foreign] }, retryKey)).status, 404);
+    const created = await assetCall("POST", "notes", owner, request, retryKey);
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const imageNote = created.json.data;
+    assert.equal(imageNote.body, "");
+    assert.deepEqual(imageNote.attachmentIds, ids);
+    const retry = await assetCall("POST", "notes", owner, request, retryKey);
+    assert.equal(retry.status, 200);
+    assert.equal(retry.json.data.id, imageNote.id);
+    assert.equal(retry.json.replayed, true);
+    assert.equal((await assetCall("POST", "notes", owner, { ...request, attachmentIds: pageIds }, retryKey)).status, 409);
+    const parallel = await Promise.all([assetCall("POST", "notes", owner, request, noteKey),
+      assetCall("POST", "notes", owner, request, noteKey)]);
+    assert.deepEqual(parallel.map(v => v.status).sort(), [200, 201]);
+    assert.equal(parallel[0].json.data.id, parallel[1].json.data.id);
+    assert.equal((await assetCall("POST", "notes", other, request, retryKey)).status, 404);
+    const readback = await assetCall("GET", "notes/" + imageNote.id, owner);
+    assert.deepEqual(readback.json.data.attachmentIds, ids);
+    assert.equal((await assetCall("GET", "notes/" + imageNote.id, other)).status, 404);
+    assert.equal((await graphCall(owner)).totals.notes, 2);
+    assert.equal((await graphCall(other)).totals.notes, 0);
+    const projected = await knowledgeRoute.GET(make("GET", "/api/v1/knowledge/personal-assets?subjectId=" + SUBJECT_KEY, bearer(owner)), knowledgeContext);
+    assert.equal(projected.status, 200);
+    assert.deepEqual((await projected.json() as Json).data.assets.find((x: Json) => x.id === imageNote.id).attachmentIds, ids);
+    const recovered = await intake.GET(make("GET", "/api/v1/operations/" + retryKey, bearer(owner)));
+    assert.equal((await recovered.json() as Json).data.result.path, "/api/v1/assets/notes/" + imageNote.id);
+    for (const id of ids) {
+      const context = { params: Promise.resolve({ attachmentId: id }) };
+      const content = await fileRoute.GET(make("GET", "/api/v1/attachments/" + id + "/content", bearer(owner)), context);
+      assert.equal(content.status, 200);
+      assert.equal(createHash("sha256").update(Buffer.from(await content.arrayBuffer())).digest("hex"), createHash("sha256").update(png).digest("hex"));
+      assert.equal(content.headers.get("cache-control"), "private, no-store");
+      assert.equal((await fileRoute.GET(make("GET", "/api/v1/attachments/" + id + "/content", bearer(other)), context)).status, 404);
+    }
+    const revised = await assetCall("PATCH", "notes/" + imageNote.id, owner, { expectedRevision: 1, attachmentIds: pageIds });
+    assert.equal(revised.status, 200);
+    assert.deepEqual(revised.json.data.attachmentIds, pageIds);
+    assert.equal((await assetCall("PATCH", "notes/" + imageNote.id, owner, { expectedRevision: 1, attachmentIds: ids })).status, 409);
+    assert.equal((await assetCall("PATCH", "notes/" + imageNote.id, owner, { expectedRevision: 2, attachmentIds: [] })).status, 400);
+    const imageHistory = await assetCall("GET", "notes/" + imageNote.id + "/history", owner);
+    assert.deepEqual(imageHistory.json.data.history.map((x: Json) => x.snapshot.attachmentIds), [ids, pageIds]);
+    assert.equal(await prisma.attachment.count({ where: { userId: owner.id } }), 6);
   } finally {
     closeKnowledgeRuntime();
     await prisma.$disconnect();

@@ -201,7 +201,7 @@ function readCanonicalAssetsFromW3(userId: string, subjectId: string) {
     }
     const assets: Array<{
       id: string; kind: "mistake" | "note" | "understanding"; nodeIds: string[];
-      text?: string; title?: string | null;
+      text?: string; title?: string | null; attachmentIds?: string[];
     }> = [];
     const mistakes = db.prepare(`SELECT id FROM AccountMistake
       WHERE userId = ? AND subjectId = ? AND deletedAt IS NULL ORDER BY createdAt, id`).all(userId, subjectId);
@@ -213,11 +213,13 @@ function readCanonicalAssetsFromW3(userId: string, subjectId: string) {
     const notes = db.prepare(`SELECT id, title, body FROM AccountNote
       WHERE userId = ? AND subjectId = ? AND deletedAt IS NULL ORDER BY createdAt, id`).all(userId, subjectId);
     for (const row of notes) {
-      if (typeof row.body !== "string" || !row.body.trim()) continue;
+      const attachmentIds = db.prepare(`SELECT attachmentId FROM AccountNoteAttachment
+        WHERE noteId = ? AND userId = ? ORDER BY position`).all(row.id, userId).map(link => String(link.attachmentId));
+      if (typeof row.body !== "string" || (!row.body.trim() && !attachmentIds.length)) continue;
       const nodeIds = db.prepare(`SELECT nodeId FROM AccountNoteNode
         WHERE noteId = ? ORDER BY nodeId`).all(row.id).map((link) => String(link.nodeId));
       assets.push({
-        id: String(row.id), kind: "note", nodeIds, text: row.body,
+        id: String(row.id), kind: "note", nodeIds, text: row.body, attachmentIds,
         title: typeof row.title === "string" ? row.title : null,
       });
     }

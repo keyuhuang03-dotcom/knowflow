@@ -332,7 +332,7 @@ function readCanonicalMistakes(db, identity, system, reader) {
     }
     if (kind === 'understanding' && (typeof row.text !== 'string' || !row.text.trim())) continue;
     const group = byKind[kind];
-    const existing = group.get(row.id) ?? { id: row.id, kind, nodeIds: new Set(), text: row.text, title: row.title };
+    const existing = group.get(row.id) ?? { id: row.id, kind, nodeIds: new Set(), text: row.text, title: row.title, attachmentIds: row.attachmentIds };
     for (const nodeId of row.nodeIds) if (typeof nodeId === 'string') existing.nodeIds.add(nodeId);
     group.set(row.id, existing);
   }
@@ -1274,6 +1274,7 @@ export function createKnowledgeService(
           nodeIds: row.nodeIds,
           ...(row.kind === 'mistake' ? {} : { text: row.text }),
           ...(row.kind === 'note' && typeof row.title === 'string' ? { title: row.title } : {}),
+          ...(row.kind === 'note' && Array.isArray(row.attachmentIds) ? { attachmentIds: row.attachmentIds } : {}),
           graphState: row.nodeIds.length === 0 ? 'unlinked'
             : row.nodeIds.some((nodeId) => currentNodeIds.has(nodeId)) ? 'linked' : 'off_graph',
           offCurrentGraph: row.nodeIds.length > 0 && !row.nodeIds.some((nodeId) => currentNodeIds.has(nodeId)),

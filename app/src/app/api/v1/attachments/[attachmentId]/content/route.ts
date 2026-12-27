@@ -28,6 +28,10 @@ async function readContent(req: Request, userId: string, { params }: Context) {
     WHERE id=${attachmentId} AND userId=${userId} AND state='READY'`;
 
   if (!item) {
+    // Canonical IDs remain authoritative even when not visible to the requester.
+    // Never consult another store for a foreign or non-READY canonical attachment.
+    const [canonical] = await prisma.$queryRaw<{ id: string }[]>`SELECT id FROM Attachment WHERE id=${attachmentId} LIMIT 1`;
+    if (canonical) return missing();
     // Material-intake figures live in the separate W5 SQLite store and keep
     // their MaterialImage id in frozen practice snapshot blocks. Existing
     // clients resolve image blocks through this shared attachment endpoint.

@@ -306,6 +306,7 @@ model Attachment {
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
   batchLinks BatchAttachment[]
   legacyLinks BatchAttachmentLegacy[]
+  noteLinks AccountNoteAttachment[]
   @@unique([userId, uploadOperationId])
   @@index([userId, createdAt])
   @@index([state, updatedAt])
@@ -453,8 +454,23 @@ model AccountNote {
   subject   Subject  @relation(fields: [subjectId], references: [id], onDelete: Restrict)
   nodeLinks AccountNoteNode[]
   histories AccountNoteHistory[]
+  attachments AccountNoteAttachment[]
 
+  @@unique([userId, id])
   @@index([userId, subjectId, updatedAt])
+}
+
+model AccountNoteAttachment {
+  noteId       String
+  userId       String
+  attachmentId String
+  position     Int
+  note         AccountNote @relation(fields: [userId, noteId], references: [userId, id], onDelete: Restrict)
+  attachment   Attachment @relation(fields: [userId, attachmentId], references: [userId, id], onDelete: Restrict)
+
+  @@id([noteId, attachmentId])
+  @@unique([noteId, position])
+  @@index([userId, attachmentId])
 }
 
 model AccountNoteNode {

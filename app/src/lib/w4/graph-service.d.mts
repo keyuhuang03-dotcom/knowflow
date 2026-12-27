@@ -35,6 +35,7 @@ export interface KnowledgeServiceOptions {
     kind?: "mistake" | "note" | "understanding";
     text?: string;
     title?: string | null;
+    attachmentIds?: string[];
   }>;
   errorEnvelope?: "w4" | "w3";
 }
