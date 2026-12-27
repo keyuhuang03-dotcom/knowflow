@@ -4,6 +4,7 @@ import path from "node:path";
 import { withAccountAccess } from "@/lib/auth-v1";
 import { imageType } from "@/lib/mistake-files";
 import { prisma } from "@/lib/prisma";
+import { getMaterialRuntime } from "@/lib/w5/material-runtime";
 
 export const runtime = "nodejs";
 
@@ -21,14 +22,40 @@ async function readContent(req: Request, userId: string, { params }: Context) {
   const missing = () => error(404, "RESOURCE_NOT_FOUND");
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(attachmentId)) return missing();
 
+  const unavailable = () => error(503, "ATTACHMENT_UNAVAILABLE");
   const [item] = await prisma.$queryRaw<{ storageKey: string; mimeType: string; byteSize: number; sha256: string }[]>`
     SELECT storageKey, mimeType, byteSize, sha256 FROM Attachment
     WHERE id=${attachmentId} AND userId=${userId} AND state='READY'`;
 
-  if (!item) return missing();
+  if (!item) {
+    // Material-intake figures live in the separate W5 SQLite store and keep
+    // their MaterialImage id in frozen practice snapshot blocks. Existing
+    // clients resolve image blocks through this shared attachment endpoint.
+    // Resolve that id only after the canonical W2/W3 Attachment lookup
+    // misses, only for the same authenticated owner, and without editing
+    // any frozen snapshot payload. W3 attachments retain precedence.
+    try {
+      const image = getMaterialRuntime().service.getImageContent(userId, attachmentId);
+      if (!image) return missing();
+      const bytes = Buffer.from(image.bytes);
+      if (!Number.isSafeInteger(bytes.length) || bytes.length < 1 || bytes.length > 10 * 1024 * 1024 ||
+          imageType(bytes) !== image.mimeType ||
+          createHash("sha256").update(bytes).digest("hex") !== image.sha256) return unavailable();
+      return new Response(new Uint8Array(bytes), {
+        headers: {
+          ...responseHeaders,
+          "Content-Type": image.mimeType,
+          "Content-Length": String(bytes.length),
+          "X-Content-Type-Options": "nosniff",
+          ETag: `"sha256-${image.sha256}"`,
+        },
+      });
+    } catch {
+      return unavailable();
+    }
+  }
 
   const root = process.env.W2_PRIVATE_ATTACHMENT_ROOT;
-  const unavailable = () => error(503, "ATTACHMENT_UNAVAILABLE");
   if (!root || !path.isAbsolute(root) || !/^[A-Za-z0-9_-]{1,128}$/.test(item.storageKey)) {
     return unavailable();
   }

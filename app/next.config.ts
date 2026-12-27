@@ -9,7 +9,7 @@ const nextConfig: NextConfig = {
       { key: "Permissions-Policy", value: "camera=(self), microphone=(), geolocation=()" },
     ] }];
   },
-  experimental: { proxyClientMaxBodySize: "26mb" },
+  experimental: { proxyClientMaxBodySize: "32mb" },
   images: {
     // Learning images are served locally; no external optimizer fetches.
     remotePatterns: [],
