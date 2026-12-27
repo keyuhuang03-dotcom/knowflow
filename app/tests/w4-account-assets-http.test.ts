@@ -520,8 +520,6 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     assert.deepEqual(imageHistory.json.data.history.map((x: Json) => x.snapshot.attachmentIds), [ids, pageIds]);
     assert.equal(await prisma.attachment.count({ where: { userId: owner.id } }), 6);
   } finally {
-    const { closeAiHttpStore } = await import("../src/lib/w3-ai/gateway.mjs");
-    closeAiHttpStore();
     closeKnowledgeRuntime();
     await prisma.$disconnect();
     await rm(dir, { recursive: true, force: true });

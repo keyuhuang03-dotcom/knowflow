@@ -9,12 +9,6 @@ const selected = () => process.env.W3_AI_MODE === 'live-deepseek' ? live : repla
 export const identifier = replay.identifier;
 export const validQuestions = replay.validQuestions;
 export const openAiStore = () => process.env.W3_AI_MODE === 'live-deepseek' ? live.openLiveAiStore() : replay.openAiStore();
-let httpStore;
-export const getAiHttpStore = () => httpStore ??= openAiStore();
-export function closeAiHttpStore() {
-  httpStore?.close();
-  httpStore = undefined;
-}
 export const createJob = (...args) => selected().createJob(...args);
 export const jobView = (...args) => selected().jobView(...args);
 export const jobHistory = (...args) => selected().jobHistory(...args);

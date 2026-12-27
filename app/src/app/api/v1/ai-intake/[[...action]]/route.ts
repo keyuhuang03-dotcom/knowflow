@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { withAccountAccess } from "@/lib/auth-v1";
 import { prisma } from "@/lib/prisma";
 import { readBounded } from "@/lib/request-guard";
-import { createJob, getAiHttpStore, identifier, jobHistory, jobView, reviewJob, retryJob, validQuestions } from "@/lib/w3-ai/gateway.mjs";
+import { createJob, openAiStore, identifier, jobHistory, jobView, reviewJob, retryJob, validQuestions } from "@/lib/w3-ai/gateway.mjs";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ action?: string[] }> };
@@ -23,9 +23,14 @@ async function body(request: Request) {
 
 const owned = withAccountAccess<[Context]>(unauthorized, async (request, userId, context) => {
   if (request.headers.get("x-expected-user-id") !== userId) return unauthorized();
-  let db: ReturnType<typeof getAiHttpStore>;
-  try { db = getAiHttpStore(); }
+  let db: ReturnType<typeof openAiStore>;
+  try { db = openAiStore(); }
   catch { return failure(503, "SERVICE_UNAVAILABLE"); }
+  try { return await handleOwned(request, userId, context, db); }
+  finally { db.close(); }
+});
+
+async function handleOwned(request: Request, userId: string, context: Context, db: ReturnType<typeof openAiStore>) {
   const [id, action, extra] = (await context.params).action ?? [];
   if (extra || (id && !identifier(id))) return missing();
   if (request.method === "POST" && !id) {
@@ -68,7 +73,7 @@ const owned = withAccountAccess<[Context]>(unauthorized, async (request, userId,
       ? failure(409, "REVISION_CONFLICT") : success(reviewed);
   }
   return missing();
-});
+}
 
 async function dispatch(request: Request, context: Context) {
   if (!request.headers.get("authorization")) return unauthorized();

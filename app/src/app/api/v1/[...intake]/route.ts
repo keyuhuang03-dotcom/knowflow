@@ -5,7 +5,6 @@ import { routes } from "@/lib/w2/intake-service.mjs";
 import { open } from "@/lib/w2/intake-store.mjs";
 import { pdfRoutes, pdfStore } from "@/lib/w3/pdf-product.mjs";
 export const runtime = "nodejs";
-let handle: ReturnType<typeof routes> | undefined;
 let pdf: ReturnType<typeof pdfRoutes> | undefined;
 async function dispatch(request: Request) {
   if (/^\/api\/v1\/pdf-(sources|extractions|assets|sets|attempts)(\/|$)/.test(new URL(request.url).pathname)) {
@@ -21,7 +20,8 @@ async function dispatch(request: Request) {
   if (!url?.startsWith("file:") || !path.isAbsolute(url.slice(5)) || !root || !path.isAbsolute(root)) {
     return Response.json({ error: { code: "SERVICE_UNAVAILABLE" } }, { status: 503 });
   }
-  handle ??= routes(open(url.slice(5)), root, withAccountAccess);
-  return handle(request);
+  const db = open(url.slice(5));
+  try { return await routes(db, root, withAccountAccess)(request); }
+  finally { db.close(); }
 }
 export { dispatch as GET, dispatch as POST, dispatch as PATCH };
