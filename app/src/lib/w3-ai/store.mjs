@@ -49,10 +49,11 @@ export function jobView(db, owner, id, version) {
   const row = db.prepare('SELECT * FROM AiReplayJob WHERE owner=? AND id=?').get(owner, id);
   if (!row) return null;
   const selected = version ?? row.version;
-  const entry = db.prepare('SELECT payload FROM AiReplayVersion WHERE job=? AND version=? AND owner=?').get(id, selected, owner);
+  const entry = db.prepare('SELECT payload,origin FROM AiReplayVersion WHERE job=? AND version=? AND owner=?').get(id, selected, owner);
   if (version !== undefined && !entry) return null;
   const data = entry ? JSON.parse(entry.payload) : null;
-  return { jobId: id, status: row.status, version: selected, questions: data?.questions ?? null,
+  return { jobId: id, attachmentId: row.attachment, executionMode: 'archive-replay',
+    origin: entry?.origin ?? null, liveAiUsed: false, status: row.status, version: selected, questions: data?.questions ?? null,
     uncertainty: data?.uncertainty ?? null, failure: row.failure };
 }
 

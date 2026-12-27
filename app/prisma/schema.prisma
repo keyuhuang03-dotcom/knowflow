@@ -307,6 +307,7 @@ model Attachment {
   batchLinks BatchAttachment[]
   legacyLinks BatchAttachmentLegacy[]
   noteLinks AccountNoteAttachment[]
+  mistakeLinks AccountMistakeAttachment[]
   @@unique([userId, uploadOperationId])
   @@index([userId, createdAt])
   @@index([state, updatedAt])
@@ -419,6 +420,8 @@ model AccountMistake {
 
   @@index([userId, createdAt])
   @@index([userId, subjectId])
+  attachments AccountMistakeAttachment[]
+  @@unique([userId, id])
 }
 
 // Immutable evidence snapshots for the unified account mistake. Grading/display
@@ -556,4 +559,17 @@ model AccountMistakeConfirmation {
 
   @@id([userId, actionId])
   @@index([mistakeId])
+}
+
+model AccountMistakeAttachment {
+  mistakeId       String
+  userId       String
+  attachmentId String
+  position     Int
+  mistake         AccountMistake @relation(fields: [userId, mistakeId], references: [userId, id], onDelete: Restrict)
+  attachment   Attachment @relation(fields: [userId, attachmentId], references: [userId, id], onDelete: Restrict)
+
+  @@id([mistakeId, attachmentId])
+  @@unique([mistakeId, position])
+  @@index([userId, attachmentId])
 }

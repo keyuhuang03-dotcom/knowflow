@@ -165,7 +165,10 @@ export function jobView(db, owner, id, version) {
     .get(id, selected, owner);
   if (version !== undefined && !entry) return null;
   const data = entry ? JSON.parse(entry.payload) : null;
-  return { jobId: id, status: row.status, version: selected, questions: data?.questions ?? null,
+  const liveAiUsed = Boolean(db.prepare(`SELECT 1 FROM AiLiveVersion WHERE owner=? AND job=?
+    AND version<=? AND origin='LIVE_DEEPSEEK' LIMIT 1`).get(owner, id, selected));
+  return { jobId: id, attachmentId: row.attachment, executionMode: 'live-deepseek', liveAiUsed,
+    status: row.status, version: selected, questions: data?.questions ?? null,
     uncertainty: data?.uncertainty ?? null, failure: row.failure, origin: entry?.origin ?? null };
 }
 

@@ -459,6 +459,8 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     assert.equal(accepted.status, 202);
     const aiJob = (await accepted.json() as Json).data;
     assert.equal(aiJob.status, "QUEUED");
+    assert.deepEqual([aiJob.attachmentId, aiJob.executionMode, aiJob.origin, aiJob.liveAiUsed],
+      [pageIds[0], "archive-replay", null, false]);
     const aiReplay = await startAi(owner, pageIds[0]);
     assert.equal(aiReplay.status, 200);
     assert.deepEqual((await aiReplay.json() as Json).data, aiJob);
@@ -518,6 +520,8 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     assert.deepEqual(imageHistory.json.data.history.map((x: Json) => x.snapshot.attachmentIds), [ids, pageIds]);
     assert.equal(await prisma.attachment.count({ where: { userId: owner.id } }), 6);
   } finally {
+    const { closeAiHttpStore } = await import("../src/lib/w3-ai/gateway.mjs");
+    closeAiHttpStore();
     closeKnowledgeRuntime();
     await prisma.$disconnect();
     await rm(dir, { recursive: true, force: true });

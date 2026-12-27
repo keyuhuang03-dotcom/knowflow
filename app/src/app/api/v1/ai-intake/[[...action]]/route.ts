@@ -2,12 +2,10 @@ import { randomUUID } from "node:crypto";
 import { withAccountAccess } from "@/lib/auth-v1";
 import { prisma } from "@/lib/prisma";
 import { readBounded } from "@/lib/request-guard";
-import { createJob, identifier, jobHistory, jobView, openAiStore, reviewJob, retryJob, validQuestions } from "@/lib/w3-ai/gateway.mjs";
+import { createJob, getAiHttpStore, identifier, jobHistory, jobView, reviewJob, retryJob, validQuestions } from "@/lib/w3-ai/gateway.mjs";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ action?: string[] }> };
-type Store = ReturnType<typeof openAiStore>;
-let db: Store | undefined;
 const headers = { "Cache-Control": "private, no-store" };
 const success = (data: unknown, status = 200) => Response.json({ data }, { status, headers });
 const failure = (status: number, code: string) => Response.json(
@@ -25,7 +23,8 @@ async function body(request: Request) {
 
 const owned = withAccountAccess<[Context]>(unauthorized, async (request, userId, context) => {
   if (request.headers.get("x-expected-user-id") !== userId) return unauthorized();
-  try { db ??= openAiStore(); }
+  let db: ReturnType<typeof getAiHttpStore>;
+  try { db = getAiHttpStore(); }
   catch { return failure(503, "SERVICE_UNAVAILABLE"); }
   const [id, action, extra] = (await context.params).action ?? [];
   if (extra || (id && !identifier(id))) return missing();

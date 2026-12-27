@@ -78,7 +78,7 @@ test("new, W1-upgrade, and already-applied R1 histories converge on one fixed ac
     assert.equal(apply(fresh, chain), chain.length);
     assert.equal(apply(upgraded, w1), 10);
     upgraded.exec("INSERT INTO User (id,name) VALUES ('w1-user','W1 fixture')");
-    assert.equal(apply(upgraded, chain), 8); // includes the additive RC2 note attachment migration
+    assert.equal(apply(upgraded, chain), 9);
     assert.equal(upgraded.prepare("SELECT name FROM User WHERE id='w1-user'").get()?.name, "W1 fixture");
 
     assert.equal(apply(priorR1, adoptedR1), 12);
@@ -88,7 +88,7 @@ test("new, W1-upgrade, and already-applied R1 histories converge on one fixed ac
       INSERT INTO AccountSession (id,accountId,tokenHash,expiresAt,revokedAt)
         VALUES ('r1-session','r1-account','fixture-token-hash',2030000000000,1790000000000);
     `);
-    assert.equal(apply(priorR1, chain), 6); // includes the additive RC2 note attachment migration
+    assert.equal(apply(priorR1, chain), 7);
     assert.equal(priorR1.prepare("SELECT userId FROM Account WHERE id='r1-account'").get()?.userId, "r1-user");
     assert.equal(priorR1.prepare("SELECT revokedAt FROM AccountSession WHERE id='r1-session'").get()?.revokedAt, 1790000000000);
 
@@ -109,10 +109,10 @@ test("new, W1-upgrade, and already-applied R1 histories converge on one fixed ac
 test("RC2 note attachments upgrade retains historical notes, six existing files' metadata and ownership", async () => {
   const chain = await migrationChain();
   const migration = "20261227090000_account_note_attachments";
-  assert.equal(chain.at(-1)?.name, migration);
+  assert.deepEqual(chain.slice(-2).map(row => row.name), [migration, "20261227100000_account_mistake_attachments"]);
   const db = new DatabaseSync(":memory:");
   try {
-    apply(db, chain.slice(0, -1));
+    apply(db, chain.slice(0, -2));
     db.exec(`
       PRAGMA foreign_keys=ON;
       INSERT INTO User(id,name) VALUES ('a','fixture owner'),('b','fixture other');
@@ -126,7 +126,7 @@ test("RC2 note attachments upgrade retains historical notes, six existing files'
     }
     const beforeNotes = db.prepare("SELECT * FROM AccountNote ORDER BY id").all();
     const beforeAttachments = db.prepare("SELECT * FROM Attachment ORDER BY id").all();
-    assert.equal(apply(db, chain), 1);
+    assert.equal(apply(db, chain), 2);
     assert.deepEqual(db.prepare("SELECT * FROM AccountNote ORDER BY id").all(), beforeNotes);
     assert.deepEqual(db.prepare("SELECT * FROM Attachment ORDER BY id").all(), beforeAttachments);
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM AccountNoteAttachment").get()?.n, 0);

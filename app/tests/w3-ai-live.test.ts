@@ -59,6 +59,8 @@ test("live DeepSeek: durable reservation, single call, LIVE provenance, review h
     assert.equal(current.status, "READY");
     assert.equal(current.version, 1);
     assert.equal(current.origin, "LIVE_DEEPSEEK");
+    assert.deepEqual({ attachmentId: current.attachmentId, executionMode: current.executionMode, liveAiUsed: current.liveAiUsed },
+      { attachmentId: "attachment-1", executionMode: "live-deepseek", liveAiUsed: true });
     assert.equal(current.questions[0].units[0].answer, "1");
     assert.deepEqual(jobHistory(db, "owner", created.id), { jobId: created.id, currentVersion: 1,
       versions: [{ version: 1, origin: "LIVE_AI", live: true, provider: "deepseek", model: "deepseek-flash" }] });

@@ -452,6 +452,22 @@ test("W3 confirmed mistakes are the single W4 mistake source, with owner isolati
     const t07History = await historyRoute.GET(make("GET", `/api/mistakes/${returned.data.mistakeId}/history`, bearer(owner.token)), { params: Promise.resolve({ id: returned.data.mistakeId }) });
     assert.equal(t07History.status, 200);
     assert.deepEqual(((await t07History.json()) as Json).history[0].snapshot.w5Provenance, returned.data.provenance);
+    const fixtures = await Promise.all([owner.id, owner.id, other.id].map(userId => prisma.attachment.create({
+      data: { userId, storageKey: crypto.randomUUID(), mimeType: "image/png", byteSize: 1, sha256: "a".repeat(64), state: "READY" },
+    })));
+    const attachmentIds = [fixtures[1].id, fixtures[0].id];
+    const imageInput = { ...confirmed(subject.id, "chain-image-confirm", [NODE_A], "原图错题", "有序图片"), attachmentIds };
+    const saved = await create(owner, imageInput);
+    assert.equal(saved.status, 201);
+    const imageMistake = await saved.json() as Json;
+    assert.deepEqual(imageMistake.attachmentIds, attachmentIds);
+    assert.equal((await create(owner, imageInput)).status, 200);
+    assert.equal((await create(owner, { ...imageInput, attachmentIds: [...attachmentIds].reverse() })).status, 409);
+    assert.equal((await create(owner, { ...imageInput, clientActionId: "chain-image-foreign", attachmentIds: [fixtures[2].id] })).status, 404);
+    const persisted = (await (await mistakes(owner)).json() as Json[]).find(row => row.id === imageMistake.id);
+    assert.deepEqual(persisted?.attachmentIds, attachmentIds);
+    const imageHistory = await historyRoute.GET(make("GET", "/api/mistakes/history", bearer(owner.token)), { params: Promise.resolve({ id: imageMistake.id }) });
+    assert.deepEqual(((await imageHistory.json()) as Json).history[0].snapshot.attachmentIds, attachmentIds);
 
   } finally {
     closeKnowledgeRuntime();

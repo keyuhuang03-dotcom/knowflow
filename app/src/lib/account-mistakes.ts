@@ -16,7 +16,7 @@ const limits = { title:180, content:16000, userNote:16000, userWork:16000, sourc
 type Field = keyof typeof limits;
 const confirmationKeys = ["confirmed", "nodeIds", "clientActionId"] as const;
 const safeId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-type ConfirmedInput = { subjectId: string; nodeIds: string[]; clientActionId: string };
+type ConfirmedInput = { subjectId: string; nodeIds: string[]; clientActionId: string; attachmentIds: string[] };
 type ParsedCreate =
   | { kind: "plain"; patch: Partial<Record<Field, string>> }
   | { kind: "confirmed"; patch: Partial<Record<Field, string>>; knowledge: ConfirmedInput };
@@ -25,8 +25,9 @@ class ConfirmedMistakeError extends Error {
 }
 const patchError = () => Response.json({ error: "请求包含无效或暂不支持的错题字段" }, { status:400 });
 const notFound = () => Response.json({ error: "错题不存在" }, { status:404 });
-function publicView(item: Saved, nodeIds: string[] = []) {
-  return { ...item, imageUrl:null, imageUrls:null, answer:null, errorType:null, errorReason:null,
+function publicView(item: Saved, nodeIds: string[] = [], attachmentIds: string[] = []) {
+  const urls = attachmentIds.map(id => "/api/v1/attachments/" + id + "/content");
+  return { ...item, attachmentIds, imageUrl: urls[0] ?? null, imageUrls: urls.length ? JSON.stringify(urls) : null, answer:null, errorType:null, errorReason:null,
     aiAnalysis:null, relatedKnowledge:null, processingStatus:"complete", processingError:null,
     subject:null, knowledgeNode:null, linkedNodes:[], knowledgeNodeIds:nodeIds,
     inputVersion:nodeIds.length ? 1 : 0, linksConfirmed:nodeIds.length > 0 };
@@ -60,7 +61,7 @@ async function readCreateBody(req: Request): Promise<ParsedCreate | null> {
   const source = value as Record<string, unknown>;
   const patch: Partial<Record<Field, string>> = {};
   for (const [key, entry] of Object.entries(source)) {
-    if (confirmationKeys.includes(key as typeof confirmationKeys[number]) || key === "subjectId") continue;
+    if (confirmationKeys.includes(key as typeof confirmationKeys[number]) || key === "subjectId" || key === "attachmentIds") continue;
     if (!Object.hasOwn(limits, key) || typeof entry !== "string") return null;
     const field = key as Field;
     if (entry.length > limits[field] || ((field === "title" || field === "content") && !entry.trim())) return null;
@@ -68,7 +69,7 @@ async function readCreateBody(req: Request): Promise<ParsedCreate | null> {
     patch[field] = entry;
   }
   const present = confirmationKeys.some((key) => Object.hasOwn(source, key)) || Object.hasOwn(source, "subjectId");
-  if (!present) return Object.keys(patch).length ? { kind: "plain", patch } : null;
+  if (!present) return !Object.hasOwn(source, "attachmentIds") && Object.keys(patch).length ? { kind: "plain", patch } : null;
   if (!patch.title || !patch.content || source.confirmed !== true) return null;
   if (typeof source.subjectId !== "string" || !safeId.test(source.subjectId)) return null;
   if (typeof source.clientActionId !== "string" || source.clientActionId.length < 8 || !safeId.test(source.clientActionId)) return null;
@@ -78,9 +79,12 @@ async function readCreateBody(req: Request): Promise<ParsedCreate | null> {
     if (typeof nodeId !== "string" || !safeId.test(nodeId) || nodeIds.includes(nodeId)) return null;
     nodeIds.push(nodeId);
   }
+  const attachmentIds = source.attachmentIds === undefined ? [] : source.attachmentIds;
+  if (!Array.isArray(attachmentIds) || attachmentIds.length > 6 || new Set(attachmentIds).size !== attachmentIds.length ||
+      attachmentIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id))) return null;
   return {
     kind: "confirmed", patch,
-    knowledge: { subjectId: source.subjectId, nodeIds: nodeIds.sort(), clientActionId: source.clientActionId },
+    knowledge: { subjectId: source.subjectId, nodeIds: nodeIds.sort(), clientActionId: source.clientActionId, attachmentIds },
   };
 }
 
@@ -89,11 +93,12 @@ function confirmationHash(patch: Partial<Record<Field, string>>, title: string, 
     "w3-account-mistake-confirmed-v1", title, content, patch.userNote ?? null,
     patch.userWork ?? null, patch.source ?? null, patch.reviewStatus ?? "pending",
     knowledge.subjectId, knowledge.nodeIds,
+    ...(knowledge.attachmentIds.length ? [knowledge.attachmentIds] : []),
   ])).digest("hex");
 }
 
-function confirmedView(row: Saved, nodeIds: string[], replayed: boolean) {
-  return { ...publicView(row, nodeIds), inputVersion: 1, idempotencyReplay: replayed };
+function confirmedView(row: Saved, nodeIds: string[], replayed: boolean, attachmentIds: string[]) {
+  return { ...publicView(row, nodeIds, attachmentIds), inputVersion: 1, idempotencyReplay: replayed };
 }
 
 // Append-only evidence for the unified authoritative record. The live row is
@@ -103,7 +108,9 @@ async function writeHistory(
 ) {
   const nodeIds = suppliedNodeIds ?? (await tx.$queryRaw<Array<{ nodeId: string }>>`
     SELECT nodeId FROM AccountMistakeNode WHERE mistakeId = ${row.id} ORDER BY nodeId`).map((link) => link.nodeId);
+  const attachments = await tx.accountMistakeAttachment.findMany({ where: { userId, mistakeId: row.id }, orderBy: { position: "asc" }, select: { attachmentId: true } });
   const snapshot = JSON.stringify({
+    attachmentIds: attachments.map(link => link.attachmentId),
     schemaVersion: 1, id: row.id, title: row.title, content: row.content,
     userNote: row.userNote, userWork: row.userWork, source: row.source, reviewStatus: row.reviewStatus,
     createdAt: row.createdAt, updatedAt: row.updatedAt, deletedAt: row.deletedAt, revision: row.revision,
@@ -117,10 +124,11 @@ async function writeHistory(
 // Project current canonical node links on reads, without changing the saved history
 // or manufacturing a second relationship model for the legacy response fields.
 const withNodeIds = Prisma.sql`(SELECT json_group_array(nodeId) FROM AccountMistakeNode
-  WHERE mistakeId=AccountMistake.id) AS nodeIdsJson`;
-type SavedWithLinks = Saved & { nodeIdsJson: string };
-function linkedView({nodeIdsJson, ...row}: SavedWithLinks) {
-  return publicView(row, (JSON.parse(nodeIdsJson) as string[]).sort());
+  WHERE mistakeId=AccountMistake.id) AS nodeIdsJson, (SELECT json_group_array(attachmentId) FROM (SELECT attachmentId FROM AccountMistakeAttachment
+  WHERE mistakeId=AccountMistake.id AND userId=AccountMistake.userId ORDER BY position)) AS attachmentIdsJson`;
+type SavedWithLinks = Saved & { nodeIdsJson: string; attachmentIdsJson: string };
+function linkedView({nodeIdsJson, attachmentIdsJson, ...row}: SavedWithLinks) {
+  return publicView(row, (JSON.parse(nodeIdsJson) as string[]).sort(), JSON.parse(attachmentIdsJson));
 }
 export async function listOwned(_req: Request, userId: string) {
   const rows = await prisma.$queryRaw<SavedWithLinks[]>`SELECT ${fields}, ${withNodeIds} FROM AccountMistake
@@ -175,6 +183,12 @@ export async function createOwned(req: Request, userId: string) {
       if (nodes.length !== knowledge.nodeIds.length) {
         throw new ConfirmedMistakeError(400, "INVALID_KNOWLEDGE_NODE", "人工确认的知识点必须属于该学科且未归档");
       }
+      const attachmentIds = knowledge.attachmentIds;
+      if (attachmentIds.length) {
+        const count = await tx.attachment.count({ where: { userId, id: { in: attachmentIds }, state: "READY",
+          mimeType: { in: ["image/png", "image/jpeg", "image/webp"] } } });
+        if (count !== attachmentIds.length) throw new ConfirmedMistakeError(404, "RESOURCE_NOT_FOUND", "附件不存在");
+      }
       const id = randomUUID();
       const [row] = await tx.$queryRaw<Saved[]>`
         INSERT INTO AccountMistake (id,userId,subjectId,title,content,userNote,userWork,source,reviewStatus,createdAt,updatedAt)
@@ -190,10 +204,13 @@ export async function createOwned(req: Request, userId: string) {
       await tx.$executeRaw`
         INSERT INTO AccountMistakeConfirmation (userId,actionId,requestHash,mistakeId,createdAt)
         VALUES (${userId},${knowledge.clientActionId},${requestHash},${id},CURRENT_TIMESTAMP)`;
+      if (attachmentIds.length) await tx.accountMistakeAttachment.createMany({
+        data: attachmentIds.map((attachmentId, position) => ({ mistakeId: id, userId, attachmentId, position })),
+      });
       await writeHistory(tx, row, userId, "confirmed_created", knowledge.nodeIds);
       return { row, nodeIds: knowledge.nodeIds, replayed: false };
     });
-    return Response.json(confirmedView(result.row, result.nodeIds, result.replayed), { status: result.replayed ? 200 : 201 });
+    return Response.json(confirmedView(result.row, result.nodeIds, result.replayed, knowledge.attachmentIds), { status: result.replayed ? 200 : 201 });
   } catch (error) {
     if (error instanceof ConfirmedMistakeError) {
       return Response.json({ error: { code: error.code, message: error.message } }, { status: error.status });
@@ -226,7 +243,10 @@ export async function patchOwned(req: Request, userId: string, { params }: Conte
     const nodeIds = (await tx.$queryRaw<Array<{ nodeId: string }>>`
       SELECT nodeId FROM AccountMistakeNode WHERE mistakeId=${id} ORDER BY nodeId`).map(link => link.nodeId);
     await writeHistory(tx, updated, userId, "updated", nodeIds);
-    return publicView(updated, nodeIds);
+    const attachments = await tx.accountMistakeAttachment.findMany({
+      where: { userId, mistakeId: id }, orderBy: { position: "asc" }, select: { attachmentId: true },
+    });
+    return publicView(updated, nodeIds, attachments.map(link => link.attachmentId));
   });
   return row ? Response.json(row) : notFound();
 }
