@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import openapi from './practice-openapi.json'
 import type { MistakeReturnInput, MistakeReturnResult } from './mistake-return'
+import { practiceStem } from './practice-stem'
 
 type JsonSchema = {
   $ref?: string
@@ -30,7 +31,7 @@ const PRACTICE_OPERATIONS = new Set([
   'getPracticeAttempt', 'savePracticeAnswers', 'submitPracticeAttempt', 'recordManualJudgment',
   'getAttemptHistory', 'reviseReference', 'previewA4Export', 'requestA4Export',
   'getA4Export', 'retryA4Export', 'downloadA4Export', 'composePracticeSetFromMaterial',
-  'deletePracticeSet', 'addPracticeSetItems', 'returnPracticeMistake',
+  'deletePracticeSet', 'addPracticeSetItems', 'returnPracticeMistake', 'composePracticeSetFromMistakes',
 ])
 const routes = Object.entries(spec.paths).flatMap(([path, methods]) =>
   Object.entries(methods)
@@ -76,18 +77,10 @@ function valid(value: unknown, schema: JsonSchema): boolean {
 type Block = { kind: 'text' | 'latex' | 'image'; value: string }
 type AssetRef = { kind: string; id: string; revision: number }
 type Item = { id: string; blocks: Block[]; source: AssetRef; referenceRevision: number }
-const answerMarker = /(?:^|[\r\n])\s*(?:参考答案|正确答案|正确选项|答案|解答|解析|分析|reasoning|analysis|explanation|answer)\s*[:：]|["'](?:answer|reasoning|analysis|explanation|correctOption|correctAnswer|referenceAnswer|gradingResult)["']\s*:/i
-
 function publicItem(item: Item): Item {
-  const blocks = Array.isArray(item.blocks) ? item.blocks : []
-  const unsafe = blocks.some(block => !block || !['text', 'latex', 'image'].includes(block.kind) ||
-    typeof block.value !== 'string' ||
-    (block.kind === 'image' ? !/^[A-Za-z0-9_-]{1,128}$/.test(block.value) :
-      /^[\s]*[\[{]/.test(block.value) || answerMarker.test(block.value)))
   return {
     id: item.id,
-    blocks: unsafe ? [{ kind: 'text', value: '此题内容需人工校对后才能用于练习。' }] :
-      blocks.map(({ kind, value }) => ({ kind, value })),
+    blocks: practiceStem(Array.isArray(item.blocks) ? item.blocks : []).blocks,
     source: { kind: item.source.kind, id: item.source.id, revision: item.source.revision },
     referenceRevision: item.referenceRevision,
   }
@@ -112,7 +105,7 @@ type Attempt = {
   setId: string; setRevision: number; items: Item[]; answers: Answer[]
   autoGrades?: AutoGrade[]
 }
-type Reference = { itemId: string; revision: number; text: string }
+type Reference = { itemId: string; revision: number; text: string; reviewOnly?: true }
 type Grade = {
   id: string; attemptId: string; submissionRevision: number; revision: number
   answer: Answer; referenceRevision: number; outcome: string; rationale: string
@@ -158,6 +151,7 @@ type PracticeInput = {
   materialSetId?: string
   materialSetRevision?: number
   questionIds?: string[]
+  mistakeIds?: string[]
   attemptRevision?: number
   judgmentRevision?: number
 }
@@ -177,6 +171,7 @@ const invalid = (): Reply => failure(400, 'INVALID_REQUEST')
 export type PracticeHandlerDependencies = {
   stores: PracticeStores
   select: (owner: string, input: PracticeInput) => Item[] | null
+  selectMistakes?: (owner: string, subjectId: string, catalogVersion: string, ids: string[]) => Item[] | null
   listPracticeSets?: (owner: string) => PracticeSet[]
   loadMaterialSet?: (owner: string, materialSetId: string, revision: number) => MaterialPracticeSnapshot | null
   resolveAttachment?: (owner: string, id: string) => unknown
@@ -263,15 +258,25 @@ function mapMaterialQuestion(material: MaterialPracticeSnapshot, question: Mater
  * supplies the owner and this file never reads an identity from the body.
  */
 export function createPracticeHandler({
-  stores, select, listPracticeSets = () => [], loadMaterialSet, resolveAttachment = () => false,
+  stores, select, selectMistakes, listPracticeSets = () => [], loadMaterialSet, resolveAttachment = () => false,
   transaction = work => work(), download, afterCreateExport, returnMistake,
 }: PracticeHandlerDependencies) {
   const { sets, setHeads, attempts, exports, grades, operations, exportInputs, references } = stores
   const scope = (owner: string, id: string) => JSON.stringify([owner, id])
   const getSet = (owner: string, id: string, revision: number) =>
     sets.get(scope(owner, id + ':' + revision)) as PracticeSet | undefined
+  const setReference = (owner: string, setId: string, version: number, itemId: string) =>
+    scope(owner, JSON.stringify(['review', setId, version, itemId]))
+  const recoverReview = (item: Item): Reference | undefined => {
+    const review = item.source.kind === 'mistake' ? practiceStem(item.blocks).review : undefined
+    return review ? { itemId: item.id, revision: item.referenceRevision, text: review, reviewOnly: true } : undefined
+  }
   const putSet = (owner: string, set: PracticeSet) => {
-    sets.set(scope(owner, set.id + ':' + set.revision), set)
+    for (const item of set.items) {
+      const ref = recoverReview(item) ?? references.get(setReference(owner, set.id, set.revision - 1, item.id))
+      if (ref) references.set(setReference(owner, set.id, set.revision, item.id), ref)
+    }
+    sets.set(scope(owner, set.id + ':' + set.revision), { ...set, items: set.items.map(publicItem) })
     setHeads.set(scope(owner, set.id), set.revision)
   }
   const send = (reply: Reply) => Response.json(reply[1], {
@@ -316,6 +321,7 @@ export function createPracticeHandler({
           case 'listPracticeSets':
             return success(reply[0], { items: (data as { items: PracticeSet[] }).items.map(publicSet) })
           case 'composePracticeSet':
+          case 'composePracticeSetFromMistakes':
           case 'composePracticeSetFromMaterial':
           case 'getPracticeSet':
           case 'revisePracticeSet':
@@ -356,6 +362,24 @@ export function createPracticeHandler({
             reply = success(201, created)
             break
           }
+          case 'composePracticeSetFromMistakes': {
+            const ids = input.mistakeIds as string[]
+            const title = input.title?.trim()
+            if (!title || title.length > 80 || ids.length < 1 || ids.length > 50 ||
+              new Set(ids).size !== ids.length || ids.some(id => !/^[A-Za-z0-9_-]{1,128}$/.test(id))) {
+              reply = invalid(); break
+            }
+            if (!selectMistakes) { reply = failure(503, 'SERVICE_UNAVAILABLE'); break }
+            const items = selectMistakes(owner, input.subjectId as string, input.catalogVersion as string, ids)
+            if (items === null) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            if (items.length !== ids.length || items.some((item, i) => item.source.kind !== 'mistake' || item.source.id !== ids[i])) {
+              reply = missing(); break
+            }
+            const created: PracticeSet = { id: randomUUID(), revision: 1, title, items }
+            putSet(owner, created)
+            reply = success(201, created)
+            break
+          }
           case 'composePracticeSetFromMaterial': {
             if (!loadMaterialSet || !/^[a-z0-9-]{1,64}$/i.test(input.materialSetId ?? '')) { reply = invalid(); break }
             const material = loadMaterialSet(owner, input.materialSetId as string, input.materialSetRevision as number)
@@ -379,7 +403,7 @@ export function createPracticeHandler({
             const created: PracticeSet = { id: randomUUID(), revision: 1, title: material.title, items: mappedItems }
             putSet(owner, created)
             for (const seed of referenceSeeds) {
-              references.set(scope(owner, `material-seed:${created.id}:${seed.itemId}`),
+              references.set(setReference(owner, created.id, created.revision, seed.itemId),
                 { itemId: seed.itemId, revision: 1, text: seed.text } satisfies Reference)
             }
             reply = success(201, created)
@@ -446,7 +470,7 @@ export function createPracticeHandler({
             }
             putSet(owner, extended)
             for (const seed of seeds) {
-              references.set(scope(owner, `material-seed:${extended.id}:${seed.itemId}`),
+              references.set(setReference(owner, extended.id, extended.revision, seed.itemId),
                 { itemId: seed.itemId, revision: 1, text: seed.text } satisfies Reference)
             }
             reply = success(200, extended)
@@ -465,8 +489,9 @@ export function createPracticeHandler({
               revision: 1, status: 'IN_PROGRESS', items: source.items.map(publicItem), answers: [],
             }
             attempts.set(scope(owner, created.id), created)
-            for (const item of created.items) {
-              const seed = references.get(scope(owner, `material-seed:${created.setId}:${item.id}`)) as Reference | undefined
+            for (const item of source.items) {
+              const seed = (references.get(setReference(owner, source.id, source.revision, item.id)) as Reference | undefined)
+                ?? recoverReview(item)
               if (seed) references.set(scope(owner, `${created.id}:${item.id}`), [{ ...seed }])
             }
             reply = success(201, created)
@@ -498,7 +523,7 @@ export function createPracticeHandler({
               for (const item of attempt.items) {
                 const reference = (references.get(scope(owner, id + ':' + item.id)) as Reference[] | undefined)?.at(-1)
                 const answer = submitted.find(candidate => candidate.itemId === item.id)
-                if (!reference || !answer) continue
+                if (!reference || reference.reviewOnly || !answer) continue
                 const verdict = autoVerdict(item, answer, reference.text)
                 if (verdict === null) continue
                 autoGrades.push({
@@ -600,7 +625,12 @@ export function createPracticeHandler({
             reply = success(200, {
               attempt: publicAttempt(attempt),
               grades: history<Grade>(grades).map(grade => ({ ...grade, gradingMode: grade.gradingMode ?? 'MANUAL' as const })),
-              references: history<Reference>(references), autoGrades, gradingStates,
+              references: attempt.items.flatMap(item => {
+                const saved = references.get(scope(owner, id + ':' + item.id)) as Reference[] | undefined
+                const recovered = recoverReview(item)
+                return (saved?.length ? saved : recovered ? [recovered] : [])
+                  .map(({ itemId, revision, text }) => ({ itemId, revision, text }))
+              }), autoGrades, gradingStates,
             })
             break
           }

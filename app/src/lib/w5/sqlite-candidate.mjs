@@ -111,6 +111,24 @@ export function openAuthority(w3Path, w4Path, practicePath) {
     const attachment = w3.prepare(`SELECT storageKey, mimeType, byteSize, sha256 FROM Attachment
       WHERE userId = ? AND id = ? AND state = 'READY'`);
     return {
+      selectMistakes(owner, subjectId, catalogVersion, ids) {
+        const nodes = new Set(catalog.all(subjectId, catalogVersion).map(row => row.node_id));
+        if (!nodes.size) return null;
+        const rows = w3.prepare(`SELECT a.id, a.content, a.revision,
+          (SELECT json_group_array(nodeId) FROM AccountMistakeNode WHERE mistakeId = a.id) AS nodes
+          FROM json_each(?) requested
+          JOIN AccountMistake a ON a.id = requested.value
+          WHERE a.userId = ? AND a.subjectId = ? AND a.deletedAt IS NULL
+            AND EXISTS (SELECT 1 FROM AccountMistakeConfirmation c WHERE c.mistakeId = a.id AND c.userId = a.userId)
+          ORDER BY CAST(requested.key AS INTEGER)`).all(JSON.stringify(ids), owner, subjectId);
+        return rows.filter(row => row.content.trim() && JSON.parse(row.nodes).some(id => nodes.has(id)))
+          .map(row => ({
+            id: row.id,
+            // Original mistake photos can contain worked answers and have no stem-only classification.
+            blocks: [{ kind: "text", value: row.content }],
+            source: { kind: "mistake", id: row.id, revision: row.revision }, referenceRevision: 1,
+          }));
+      },
       select(owner, { subjectId, catalogVersion, nodeIds, limit }) {
         const nodes = new Set(catalog.all(subjectId, catalogVersion).map(row => row.node_id));
         if (!nodes.size || nodeIds.some(id => !nodes.has(id))) return null;

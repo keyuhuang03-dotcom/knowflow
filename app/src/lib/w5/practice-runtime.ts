@@ -17,6 +17,7 @@ type MaterialImageRow = { mime_type: string; byte_size: number; sha256: string; 
 type AttachmentRow = unknown
 type PracticeAuthority = {
   select: PracticeSelect
+  selectMistakes: NonNullable<PracticeHandlerDependencies['selectMistakes']>
   resolveAttachment: (owner: string, id: string) => AttachmentRow
   close: () => void
 }
@@ -203,6 +204,7 @@ function openRuntime(): PracticeRuntime {
   const handler = createPracticeHandler({
     stores,
     select: authority.select,
+    selectMistakes: authority.selectMistakes,
     listPracticeSets,
     loadMaterialSet,
     resolveAttachment: authority.resolveAttachment,

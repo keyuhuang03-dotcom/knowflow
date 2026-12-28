@@ -31,6 +31,16 @@ try{
   accountDb.prepare("INSERT INTO AccountMistake(id,userId,subjectId,title,content,updatedAt) VALUES(?,?,'math',?,?,CURRENT_TIMESTAMP)").run(authorityMistakeId,accounts[0].id,'合成权威错题：连续性','求 f(x) 在 x=0 处的连续性类型。');
   accountDb.prepare("INSERT INTO AccountMistakeNode(mistakeId,nodeId) VALUES(?, 'math-continuity')").run(authorityMistakeId);
   accountDb.prepare("INSERT INTO AccountMistakeConfirmation(userId,actionId,requestHash,mistakeId) VALUES(?, 'w5-authority-confirm-fixture', 'synthetic-confirmed', ?)").run(accounts[0].id,authorityMistakeId);
+  accountDb.prepare("INSERT INTO KnowledgeNode(id,subjectId,name) VALUES('math-limits','math','极限')").run();
+  const selectedMistakes = [authorityMistakeId];
+  for (let i=1;i<=50;i++) {
+    const id='w5-selected-'+i, owner=accounts[i===50 ? 1 : 0].id;
+    const content=i===1 ? JSON.stringify({units:[{prompt:'求极限',latex:String.raw`\lim_{x\to0}x`,answer:'P1_PRIVATE_ANSWER $x^2$',reasoning:'P1_PRIVATE_REASON'}]}) : '合成题干 '+i;
+    accountDb.prepare("INSERT INTO AccountMistake(id,userId,subjectId,title,content,updatedAt) VALUES(?,?,'math',?,?,CURRENT_TIMESTAMP)").run(id,owner,id,content);
+    accountDb.prepare("INSERT INTO AccountMistakeNode(mistakeId,nodeId) VALUES(?, 'math-limits')").run(id);
+    accountDb.prepare("INSERT INTO AccountMistakeConfirmation(userId,actionId,requestHash,mistakeId) VALUES(?,?, 'synthetic-confirmed', ?)").run(owner,id,id);
+    if(i<50) selectedMistakes.push(id);
+  }
   const w3AttachmentId='w3-local-attachment-fixture';
   const w3AttachmentBytes=fixture('retryOnce').bytes;
   accountDb.prepare("INSERT INTO Attachment(id,userId,storageKey,mimeType,byteSize,sha256,state,createdAt,updatedAt) VALUES(?,?,?,?,?,?,'READY',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").run(w3AttachmentId,accounts[0].id,'w3-local-attachment-fixture','image/png',w3AttachmentBytes.length,createHash('sha256').update(w3AttachmentBytes).digest('hex'));
@@ -120,7 +130,7 @@ try{
   await call('GET',path+'sets/'+set.id,404,b);
   await call('POST',path+'sets/from-material',404,b,mapBody);
   console.log('PASS from-material mapping, list, replay/conflict, cross-account 404');
-  const mistakeBody={subjectId:'math',catalogVersion:'v1',nodeIds:[],limit:20};
+  const mistakeBody={subjectId:'math',catalogVersion:'v1',nodeIds:['math-continuity'],limit:20};
   const mistakeSet=await call('POST',path+'sets',201,a,mistakeBody);
   assert.equal(mistakeSet.revision,1);assert.equal(mistakeSet.items.length,1);
   assert.deepEqual(mistakeSet.items[0].source,{kind:'mistake',id:authorityMistakeId,revision:1});
@@ -128,6 +138,43 @@ try{
   assert.ok((await call('GET',path+'sets',200)).items.some(x=>x.id===mistakeSet.id));
   assert.equal((await call('GET',path+'sets/'+mistakeSet.id,404,b)).code,'RESOURCE_NOT_FOUND');
   console.log('PASS W3/W4 read-only authority projection creates mistake practice',mistakeSet.id);
+  const batchPath=path+'sets/from-mistakes';
+  const batchBody={subjectId:'math',catalogVersion:'v1',title:' 已选错题 ',mistakeIds:[...selectedMistakes].reverse()};
+  const listBefore=(await call('GET',path+'sets',200)).items.length;
+  for(const ids of [[],[...selectedMistakes,'w5-selected-50'],[authorityMistakeId,authorityMistakeId]]) {
+    await call('POST',batchPath,400,a,{...batchBody,mistakeIds:ids});
+  }
+  await call('POST',batchPath,409,a,{...batchBody,catalogVersion:'stale'});
+  await call('POST',batchPath,404,a,{...batchBody,mistakeIds:[authorityMistakeId,'w5-selected-50']});
+  await call('POST',batchPath,404,b,{...batchBody,mistakeIds:[authorityMistakeId]});
+  assert.equal((await call('GET',path+'sets',200)).items.length,listBefore);
+  const batchKey=randomUUID();
+  const [batch,replayed]=await Promise.all([
+    call('POST',batchPath,201,a,batchBody,batchKey),call('POST',batchPath,201,a,batchBody,batchKey),
+  ]);
+  assert.deepEqual(replayed,batch);
+  assert.equal(batch.title,'已选错题');
+  assert.deepEqual(batch.items.map(item=>item.source.id),batchBody.mistakeIds);
+  assert.doesNotMatch(JSON.stringify(batch),/P1_PRIVATE/);
+  assert.equal(batch.items.find(item=>item.id==='w5-selected-1').blocks[1].value,String.raw`\lim_{x\to0}x`);
+  await call('POST',batchPath,409,a,{...batchBody,title:'异体'},batchKey);
+  assert.equal((await call('GET',path+'sets',200)).items.length,listBefore+1);
+  const one=await call('POST',batchPath,201,a,{...batchBody,mistakeIds:['w5-selected-1']});
+  const batchAttempt=await call('POST',path+'attempts',201,a,{setId:one.id,setRevision:1});
+  const batchExport={title:'P1 公式与答案隔离',sections:['mistake','answer'],layout:'FOLLOW_QUESTION',
+    setId:one.id,setRevision:1,attemptId:batchAttempt.id};
+  assert.doesNotMatch(JSON.stringify(batchAttempt),/P1_PRIVATE/);
+  assert.deepEqual((await call('GET',path+'attempts/'+batchAttempt.id+'/history',200)).references,[]);
+  await call('GET',path+'attempts/'+batchAttempt.id+'/history',404,b);
+  await call('POST',path+'export-preview',409,a,batchExport);
+  await call('POST',path+'exports',409,a,batchExport);
+  await call('POST',path+'attempts/'+batchAttempt.id+'/submission',200,a,{expectedRevision:1});
+  const batchHistory=await call('GET',path+'attempts/'+batchAttempt.id+'/history',200);
+  assert.match(batchHistory.references[0].text,/P1_PRIVATE_ANSWER[\s\S]+P1_PRIVATE_REASON/);
+  assert.deepEqual(batchHistory.autoGrades,[]);
+  const selectedPreview=await call('POST',path+'export-preview',200,a,batchExport);
+  assert.match(selectedPreview.references[0].text,/P1_PRIVATE_ANSWER/);
+  console.log('PASS selected mistakes 1/50, ordered atomic batch, replay, owner isolation and submitted review-only basis');
   const start=await call('POST',path+'attempts',201,a,{setId:set.id,setRevision:1});
   assert.equal(start.status,'IN_PROGRESS');assert.equal(start.revision,1);assert.equal(start.items.length,2);
   const startedHistory=await call('GET',path+'attempts/'+start.id+'/history',200);
@@ -203,8 +250,8 @@ try{
   writer=new DatabaseSync(auth,{readOnly:true});
   assert.deepEqual(writer.prepare('SELECT * FROM AccountMistake WHERE id=?').get(returned.mistakeId),firstRow);
   assert.deepEqual(writer.prepare('SELECT * FROM AccountMistakeHistory WHERE mistakeId=?').all(returned.mistakeId),firstHistory);
-  assert.equal(writer.prepare('SELECT count(*) n FROM AccountMistake WHERE userId=?').get(a.id).n,2);
-  assert.equal(writer.prepare('SELECT count(*) n FROM AccountMistake WHERE userId=?').get(b.id).n,0);
+  assert.equal(writer.prepare('SELECT count(*) n FROM AccountMistake WHERE userId=?').get(a.id).n,selectedMistakes.length+1);
+  assert.equal(writer.prepare('SELECT count(*) n FROM AccountMistake WHERE userId=?').get(b.id).n,1);
   assert.equal(writer.prepare('PRAGMA integrity_check').get().integrity_check,'ok');writer.close();
   assert.deepEqual(await call('GET',path+'attempts/'+start.id+'/history',200),dataBefore);
   const projection=await call('POST',path+'sets',201,a,mistakeBody);
@@ -237,6 +284,18 @@ try{
   const pdf=await call('GET',path+'exports/'+exportJob.id+'/content',200,a);
   assert.ok(Buffer.isBuffer(pdf));assert.equal(pdf.subarray(0,4).toString(),'%PDF');assert.ok(pdf.length>3000);
   await call('GET',path+'exports/'+exportJob.id+'/content',404,b);
+  const formulaJob = await call('POST',path+'exports',202,a,batchExport);
+  let formulaStatus = formulaJob;
+  for (let i=0;i<240;i++) {
+    formulaStatus=await call('GET',path+'exports/'+formulaJob.id,200,a);
+    if (!['QUEUED','RUNNING'].includes(formulaStatus.status)) break;
+    await delay(500);
+  }
+  assert.equal(formulaStatus.status,'READY');
+  const formulaPdf=await call('GET',path+'exports/'+formulaJob.id+'/content',200,a);
+  assert.equal(formulaPdf.subarray(0,5).toString(),'%PDF-');
+  await call('GET',path+'exports/'+formulaJob.id+'/content',404,b);
+  if (artifactDir) { mkdirSync(artifactDir,{recursive:true}); writeFileSync(join(artifactDir,'w5-selected-formula.pdf'),formulaPdf); }
   if(artifactDir){mkdirSync(artifactDir,{recursive:true});writeFileSync(join(artifactDir,'w5-practice-export.pdf'),pdf);writeFileSync(join(artifactDir,'w5-practice-http-summary.json'),JSON.stringify({ok:true,requests,accounts:accounts.map(x=>x.id),materialSetId:materialSet.id,practiceSetId:set.id,attemptId:start.id,exportJobId:exportJob.id,pdfBytes:pdf.length,pdfSha256:createHash('sha256').update(pdf).digest('hex'),seededId,gradeItemId:gradeItem.id},null,2));}
   console.log('PASS A4 preview/render/download private',exportJob.id,pdf.length,'bytes');
   db=new DatabaseSync(material,{readOnly:true});
