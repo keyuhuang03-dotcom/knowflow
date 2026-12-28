@@ -72,6 +72,10 @@ schemas.ExtendSet = record({ expectedRevision: rev, materialSetId: text, materia
 // Existing compatibility facade used by the reviewed W5 practice flow. Keeping it in the
 // generator (not only in the checked-in artifact) makes the frozen route reproducible.
 schemas.ComposePracticeSetFromMaterial = record({ materialSetId: text, materialSetRevision: rev });
+schemas.ComposePracticeSetFromMistakes = record({
+  subjectId: text, catalogVersion: text, title: { ...text, maxLength: 80 },
+  mistakeIds: { ...list(text, 1), maxItems: 50, uniqueItems: true },
+});
 const nonNegative = { type: "integer", minimum: 0 };
 const materialSchemas = {
   MaterialImage: record({ id: text, fileName: text, mimeType: enumeration("image/png", "image/jpeg", "image/webp"), byteSize: rev, sha256: text, createdAt: text }),
@@ -104,6 +108,7 @@ const materialSchemas = {
 
 const materialEndpoints = [
   ["/sets/from-material", "post", "composePracticeSetFromMaterial", "ComposePracticeSetFromMaterial", "Set", 201, [400, 401, 404, 409, 503]],
+  ["/sets/from-mistakes", "post", "composePracticeSetFromMistakes", "ComposePracticeSetFromMistakes", "Set", 201, [400, 401, 404, 409, 503]],
   ["/material-images", "post", "uploadMaterialImage", "UploadMaterialImage", "MaterialImage", 201, [400, 401, 413, 415, 503]],
   ["/material-images/{imageId}", "get", "getMaterialImage", null, "MaterialImage", 200, [400, 401, 404, 503]],
   ["/material-images/{imageId}/content", "get", "getMaterialImageContent", null, "IMAGE", 200, [400, 401, 404, 503]],
