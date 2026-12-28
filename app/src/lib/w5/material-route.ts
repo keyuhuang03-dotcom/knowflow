@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { AppError, MAX_IMAGE_BYTES } from './material-domain.mjs'
 import { getMaterialRuntime } from './material-runtime'
+import { getActivePracticeProtection } from './practice-access'
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
@@ -72,6 +73,13 @@ export async function handleMaterialRequest(request: Request, owner: string, pat
     const write = method !== 'GET' && method !== 'HEAD'
 
     if (write) requireIdempotencyKey(request)
+
+    const protection = await getActivePracticeProtection(owner)
+    if ((first === 'question-sets' && second && protection.materialSetIds.has(second)) ||
+        (first === 'material-jobs' && second && protection.materialJobIds.has(second)) ||
+        (first === 'material-images' && second && third === 'content' && protection.attachmentIds.has(second))) {
+      return fail(409, 'PRACTICE_RESOURCE_PROTECTED', 'Practice is in progress; answer-bearing resources are unavailable until formal submit or abandon.')
+    }
 
     if (first === 'material-images' && !second && method === 'POST') {
       const input = await readJson(request, Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 131072)

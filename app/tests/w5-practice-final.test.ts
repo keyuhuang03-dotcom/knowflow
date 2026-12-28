@@ -62,6 +62,18 @@ test('legacy exercise snapshots and receipts keep protected fields server-side',
   const key = (id: string) => JSON.stringify(['owner-a', id])
   const item = { ...authorityItems[0], reasoning: 'hidden reasoning',
     blocks: [{ kind: 'text', value: '{"question":"legacy","answer":"secret"}', explanation: 'hidden explanation' }] }
+  stores.sets.set(key('old-set:1'), { id: 'old-set', revision: 1, title: 'old', items: [item] })
+  stores.setHeads.set(key('old-set'), 1)
+  const oldSet = await call('owner-a', 'GET', '/sets/old-set')
+  assert.equal(oldSet.status, 409)
+  assert.equal(oldSet.json.error.code, 'QUESTION_REVIEW_REQUIRED')
+  assert.doesNotMatch(JSON.stringify(oldSet.json), /secret|hidden reasoning|hidden explanation/)
+  assert.deepEqual((await call('owner-a', 'GET', '/sets')).json.data.items, [])
+  const authorityComposed = await call('owner-a', 'POST', '/sets/from-mistakes', {
+    subjectId: 'math', catalogVersion: 'v1', mistakeIds: ['mistake-axis'], title: '旧错题重练',
+  })
+  assert.equal(authorityComposed.status, 409)
+  assert.equal(authorityComposed.json.error.code, 'QUESTION_REVIEW_REQUIRED')
   const attempt = { id: 'old-attempt', setId: 'old-set', setRevision: 1, revision: 1,
     status: 'IN_PROGRESS', items: [item], answers: [], autoGrades: [{ outcome: 'CORRECT' }] }
   stores.attempts.set(key(attempt.id), attempt)
@@ -74,7 +86,10 @@ test('legacy exercise snapshots and receipts keep protected fields server-side',
     await call('owner-a', 'GET', '/attempts/old-attempt/history'),
     await call('owner-a', 'POST', '/attempts', { setId: 'old-set', setRevision: 1 }, replayKey),
   ]) {
-    assert.ok([200, 201].includes(result.status))
+    // Unclassified records from before the security boundary are quarantined,
+    // including old idempotency replies. They are never replayed to a client.
+    assert.equal(result.status, 409)
+    assert.equal(result.json.error.code, 'QUESTION_REVIEW_REQUIRED')
     assert.doesNotMatch(JSON.stringify(result.json), /secret|hidden reasoning|hidden explanation|CORRECT/)
   }
   assert.equal((await call('owner-b', 'GET', '/attempts/old-attempt/history')).status, 404)
@@ -305,10 +320,10 @@ test('A4 sources are explicit: authority scope or immutable set/version, never a
   const { call } = setup()
   const scope = { subjectId: 'math', catalogVersion: 'v1', nodeIds: [], limit: 20 }
   const authority = await call('owner-a', 'POST', '/export-preview', { title: '权威范围导出', scope, sections: ['mistake'], layout: 'AT_END' })
-  assert.equal(authority.status, 200)
-  assert.deepEqual(authority.json.data.source, { kind: 'authority', scope })
-  assert.equal(authority.json.data.items[0].id, 'authority-axis')
-  assert.deepEqual(authority.json.data.references, [])
+  // Scope-only export still derives its stem from an unreviewed authority query.
+  assert.equal(authority.status, 409)
+  assert.equal(authority.json.error.code, 'QUESTION_REVIEW_REQUIRED')
+  assert.doesNotMatch(JSON.stringify(authority.json), /authority-axis|权威错题/)
   assert.equal((await call('owner-a', 'POST', '/export-preview', { title: '无来源', sections: ['mistake'], layout: 'AT_END' })).status, 400)
   const composed = await call('owner-a', 'POST', '/sets/from-material', { materialSetId: materials[2].id, materialSetRevision: 2 })
   const setId = composed.json.data.id

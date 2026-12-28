@@ -3,6 +3,7 @@ import { withAccountAccess } from "@/lib/auth-v1";
 import { prisma } from "@/lib/prisma";
 import { readBounded } from "@/lib/request-guard";
 import { createJob, openAiStore, identifier, jobHistory, jobView, reviewJob, retryJob, validQuestions } from "@/lib/w3-ai/gateway.mjs";
+import { getActivePracticeProtection } from "@/lib/w5/practice-access";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ action?: string[] }> };
@@ -42,6 +43,9 @@ async function handleOwned(request: Request, userId: string, context: Context, d
       SELECT id, sha256 FROM Attachment WHERE id=${input.attachmentId} AND userId=${userId}
       AND state='READY' AND mimeType IN ('image/jpeg','image/png','image/webp') LIMIT 1`;
     if (!attachment) return missing();
+    if ((await getActivePracticeProtection(userId)).attachmentIds.has(attachment.id)) {
+      return failure(409, "PRACTICE_RESOURCE_PROTECTED");
+    }
     const result = createJob(db, userId, key, attachment.id, attachment.sha256);
     return result ? success(jobView(db, userId, result.id), result.created ? 202 : 200)
       : failure(409, "IDEMPOTENCY_CONFLICT");
@@ -49,6 +53,9 @@ async function handleOwned(request: Request, userId: string, context: Context, d
   if (!id) return missing();
   const current = jobView(db, userId, id);
   if (!current) return missing();
+  if ((await getActivePracticeProtection(userId)).attachmentIds.has(current.attachmentId)) {
+    return failure(409, "PRACTICE_RESOURCE_PROTECTED");
+  }
   if (request.method === "GET" && !action) {
     const raw = new URL(request.url).searchParams.get("version");
     if (raw === null) return success(current);

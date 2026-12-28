@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { createKnowledgeService, type KnowledgeService } from "./graph-service.mjs";
 import { KNOWLEDGE_SCHEMA_SQL } from "./schema";
+import { collectActivePracticeProtection } from "../w5/practice-access";
 
 interface KnowledgeStatement {
   run(...params: unknown[]): { changes: number | bigint };
@@ -203,9 +204,11 @@ function readCanonicalAssetsFromW3(userId: string, subjectId: string) {
       id: string; kind: "mistake" | "note" | "understanding"; nodeIds: string[];
       text?: string; title?: string | null; attachmentIds?: string[];
     }> = [];
+    const protectedMistakeIds = collectActivePracticeProtection(userId).mistakeIds;
     const mistakes = db.prepare(`SELECT id FROM AccountMistake
       WHERE userId = ? AND subjectId = ? AND deletedAt IS NULL ORDER BY createdAt, id`).all(userId, subjectId);
     for (const row of mistakes) {
+      if (protectedMistakeIds.has(String(row.id))) continue;
       const nodeIds = db.prepare(`SELECT nodeId FROM AccountMistakeNode
         WHERE mistakeId = ? ORDER BY nodeId`).all(row.id).map((link) => String(link.nodeId));
       assets.push({ id: String(row.id), kind: "mistake", nodeIds });

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { readBounded } from "./request-guard";
+import { getActivePracticeProtection, practiceProtectedResponse } from "./w5/practice-access";
 
 // W1 resources have no account ownership column, including their historical images and jobs.
 // Isolate W2 rows from legacy global lists, backup/restore, workers and file handlers.
@@ -131,9 +132,10 @@ function linkedView({nodeIdsJson, attachmentIdsJson, ...row}: SavedWithLinks) {
   return publicView(row, (JSON.parse(nodeIdsJson) as string[]).sort(), JSON.parse(attachmentIdsJson));
 }
 export async function listOwned(_req: Request, userId: string) {
+  const protection = await getActivePracticeProtection(userId);
   const rows = await prisma.$queryRaw<SavedWithLinks[]>`SELECT ${fields}, ${withNodeIds} FROM AccountMistake
     WHERE userId=${userId} AND deletedAt IS NULL ORDER BY createdAt DESC, id DESC`;
-  return Response.json(rows.map(linkedView));
+  return Response.json(rows.filter((row) => !protection.mistakeIds.has(row.id)).map(linkedView));
 }
 
 export async function createOwned(req: Request, userId: string) {
@@ -221,6 +223,7 @@ export async function createOwned(req: Request, userId: string) {
 
 export async function getOwned(_req: Request, userId: string, { params }: Context) {
   const { id } = await params;
+  if ((await getActivePracticeProtection(userId)).mistakeIds.has(id)) return practiceProtectedResponse();
   const [row] = await prisma.$queryRaw<SavedWithLinks[]>`SELECT ${fields}, ${withNodeIds}
     FROM AccountMistake WHERE id=${id} AND userId=${userId} AND deletedAt IS NULL`;
   return row ? Response.json(linkedView(row)) : notFound();
@@ -228,6 +231,7 @@ export async function getOwned(_req: Request, userId: string, { params }: Contex
 
 export async function patchOwned(req: Request, userId: string, { params }: Context) {
   const { id } = await params;
+  if ((await getActivePracticeProtection(userId)).mistakeIds.has(id)) return practiceProtectedResponse();
   const patch = await readFields(req);
   if (!patch) return patchError();
   const row = await prisma.$transaction(async (tx) => {
@@ -253,6 +257,7 @@ export async function patchOwned(req: Request, userId: string, { params }: Conte
 
 export async function deleteOwned(_req: Request, userId: string, { params }: Context) {
   const { id } = await params;
+  if ((await getActivePracticeProtection(userId)).mistakeIds.has(id)) return practiceProtectedResponse();
   const result = await prisma.$transaction(async (tx) => {
     const [active] = await tx.$queryRaw<Saved[]>`SELECT ${fields} FROM AccountMistake
       WHERE id=${id} AND userId=${userId} AND deletedAt IS NULL`;
@@ -272,6 +277,7 @@ export async function deleteOwned(_req: Request, userId: string, { params }: Con
 
 export async function listHistoryOwned(_req: Request, userId: string, { params }: Context) {
   const { id } = await params;
+  if ((await getActivePracticeProtection(userId)).mistakeIds.has(id)) return practiceProtectedResponse();
   const rows = await prisma.$queryRaw<Array<{
     revision: number; event: string; snapshot: string; createdAt: Date;
   }>>`SELECT revision,event,snapshot,createdAt FROM AccountMistakeHistory
