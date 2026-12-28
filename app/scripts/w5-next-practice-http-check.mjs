@@ -230,6 +230,7 @@ try{
     mistakeId:authorityMistakeId,sourceRevision:1,action:'REVOKE'});
   assert.equal(reviewRevoked.status,'REVOKED');
   assert.equal((await call('POST',path+'attempts',409,a,{setId:mistakeSet.id,setRevision:1})).code,'QUESTION_REVIEW_REQUIRED');
+  await call('POST',reviewPath,201,a,reviewBody(authorityMistakeId,firstReview.blocks));
   console.log('PASS selected mistakes 1/50, ordered atomic batch, replay, owner isolation and submitted review-only basis');
   const start=await call('POST',path+'attempts',201,a,{setId:set.id,setRevision:1});
   assert.equal(start.status,'IN_PROGRESS');assert.equal(start.revision,1);assert.equal(start.items.length,2);
