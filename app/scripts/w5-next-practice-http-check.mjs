@@ -47,10 +47,20 @@ try{
   accountDb.prepare('INSERT INTO AccountMistakeAttachment(userId,mistakeId,attachmentId,position) VALUES(?,?,?,0)').run(accounts[0].id,'w5-selected-1',w3AttachmentId);
   accountDb.close();
   const w4=new DatabaseSync(knowledge);
-  w4.exec(`CREATE TABLE knowledge_system(subject_id TEXT, is_active INTEGER, current_version_id TEXT);
-    CREATE TABLE knowledge_version_node(version_id TEXT, node_id TEXT);
-    INSERT INTO knowledge_system VALUES('math',1,'v1');
-    INSERT INTO knowledge_version_node VALUES('v1','math-limits'),('v1','math-continuity'),('v1','math-sides');`);
+  w4.exec(readFileSync('src/lib/w4/schema.sql','utf8'));
+  w4.exec(`BEGIN;
+    INSERT INTO knowledge_system(id,key,subject_id,name,is_active,created_at)
+      VALUES('math-system','math','math','合成数学',1,CURRENT_TIMESTAMP);
+    INSERT INTO knowledge_version(id,system_id,version,status,mode,source_kind,source_ref,snapshot_hash,created_at)
+      VALUES('v1','math-system',1,'DRAFT','replace','synthetic','practice-http','fixture',CURRENT_TIMESTAMP);
+    INSERT INTO standard_node(id,system_id,created_at) VALUES
+      ('math-limits','math-system',CURRENT_TIMESTAMP),('math-continuity','math-system',CURRENT_TIMESTAMP),
+      ('math-sides','math-system',CURRENT_TIMESTAMP);
+    INSERT INTO knowledge_version_node(version_id,node_id,sibling_order,title,definition,formula) VALUES
+      ('v1','math-limits',1,'极限','',''),('v1','math-continuity',2,'连续性','',''),('v1','math-sides',3,'左右极限','','');
+    UPDATE knowledge_version SET status='PUBLISHED' WHERE id='v1';
+    UPDATE knowledge_system SET current_version_id='v1' WHERE id='math-system';
+    COMMIT;`);
   w4.close();
   const socket=createServer();await new Promise((ok,bad)=>socket.listen(0,'127.0.0.1',ok).once('error',bad));const port=socket.address().port;await new Promise(ok=>socket.close(ok));
   mkdirSync(join(dir,'w2'));
@@ -60,7 +70,8 @@ try{
   Object.assign(env,{DATABASE_URL:'file:'+auth,W2_AUTH_PROFILE:'integration',W2_PRIVATE_ATTACHMENT_ROOT:join(dir,'w2'),W3_PDF_PRIVATE_ROOT:join(dir,'pdf'),W4_KNOWLEDGE_DB_PATH:knowledge,W5_MATERIAL_DB_PATH:material,W5_BROWSER:browser??'',DEEPSEEK_API_KEY:'',MISTAKE_AI_API_KEY:'',NEXT_TELEMETRY_DISABLED:'1',HOSTNAME:'127.0.0.1',PORT:String(port)});
   Object.assign(env,{W3_AI_MODE:'archive-replay',W3_AI_ISOLATED_STORE:join(dir,'w3-ai-replay.sqlite')});
   const authBefore=createHash('sha256').update(readFileSync(auth)).digest('hex');
-  server=spawn(process.execPath,['scripts/start-web.mjs'],{env,stdio:'inherit'});
+  const startServer=()=>spawn(process.execPath,['scripts/start-web.mjs'],{env,stdio:'inherit'});
+  server=startServer();
   const base='http://127.0.0.1:'+port+'/api/v1/', [a,b]=accounts;
   async function call(method,path,status,who=a,body,key=randomUUID(),expected=who?.id){
     const h={};if(who)h.Authorization='Bearer '+who.token;if(expected)h['X-Expected-User-Id']=expected;if(method!=='GET'&&key){h['Idempotency-Key']=key;}if(body!==undefined)h['Content-Type']='application/json';
@@ -70,7 +81,14 @@ try{
     if(path.startsWith('practice/'))assert.equal(res.headers.get('cache-control'),'private, no-store');
     return res.status>=400?v.error:(type.includes('json')?v.data:v);
   }
-  for(let i=0;;i++){assert.ok(i<160&&server.exitCode===null);try{await fetch(base+'auth/session',{signal:AbortSignal.timeout(2000)});break;}catch{await delay(250);}}
+  async function waitForServer(){
+    for(let i=0;;i++){
+      assert.ok(i<160&&server.exitCode===null);
+      try{await fetch(base+'auth/session',{signal:AbortSignal.timeout(2000)});break;}
+      catch{await delay(250);}
+    }
+  }
+  await waitForServer();
   assert.equal((await call('GET','auth/session',200)).user.id,a.id);
   for(const verb of ['GET','POST','PUT'])assert.equal((await call(verb,'practice/sets'+(verb==='GET'?'':'/from-material'),401,null,verb==='GET'?undefined:{})).code,'SESSION_INVALID');
   assert.equal((await call('POST','practice/sets/from-material',401,a,{materialSetId:'x',materialSetRevision:1},randomUUID(),b.id)).code,'SESSION_INVALID');
@@ -198,7 +216,20 @@ try{
   assert.equal((await call('GET','ai-intake/'+archiveJob.jobId+'?version=1',409)).code,'PRACTICE_RESOURCE_PROTECTED');
   await call('GET','ai-intake/'+archiveJob.jobId+'/history',409);
   await call('GET','ai-intake/'+archiveJob.jobId,404,b);
+  for(const resource of ['assets/mistakes/w5-selected-1','assets/mistakes/w5-selected-1/history','../mistakes/w5-selected-1']){
+    assert.equal((await call('GET',resource,409)).code,'PRACTICE_RESOURCE_PROTECTED');
+    await call('GET',resource,404,b);
+  }
+  assert.match(JSON.stringify(await call('GET','assets/mistakes/'+authorityMistakeId,200)),/连续性/);
   assert.doesNotMatch(JSON.stringify(await call('GET',reviewPath,200)),/P1_PRIVATE/);
+  const stopped=new Promise(resolve=>server.once('exit',resolve));
+  server.kill();
+  await Promise.race([stopped,delay(5000).then(()=>{throw Error('isolated Next did not stop');})]);
+  server=startServer();
+  await waitForServer();
+  assert.equal((await call('GET',path+'attempts/'+concurrentAttempt.id,200)).status,'IN_PROGRESS');
+  await call('GET',sourceImagePath,409);
+  console.log('PASS process restart preserves the active attempt and source protection');
   await call('POST',path+'attempts/'+batchAttempt.id+'/submission',200,a,{expectedRevision:1});
   assert.deepEqual((await call('GET',path+'attempts/'+batchAttempt.id+'/history',200)).references,[]);
   await call('GET',sourceImagePath,409);
