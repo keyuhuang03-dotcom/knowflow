@@ -131,8 +131,11 @@ try{
   const start=await call('POST',path+'attempts',201,a,{setId:set.id,setRevision:1});
   assert.equal(start.status,'IN_PROGRESS');assert.equal(start.revision,1);assert.equal(start.items.length,2);
   const startedHistory=await call('GET',path+'attempts/'+start.id+'/history',200);
-  assert.equal(startedHistory.attempt.id,start.id);assert.ok(startedHistory.references.length>=1);
-  const seededId=startedHistory.references[0].itemId;
+  assert.equal(startedHistory.attempt.id,start.id);
+  assert.deepEqual(startedHistory.references,[]);
+  assert.deepEqual(startedHistory.grades,[]);
+  assert.deepEqual(startedHistory.autoGrades,[]);
+  const seededId=complete.id;
   const editedSet=await call('PUT',path+'sets/'+set.id,200,a,{expectedRevision:1,title:'W5 practice v2',itemIds:[complete.id]});
   assert.equal(editedSet.revision,2);assert.equal(editedSet.items.length,1);
   assert.equal((await call('PUT',path+'sets/'+set.id,409,a,{expectedRevision:1,title:'stale',itemIds:[complete.id]})).code,'REVISION_CONFLICT');
