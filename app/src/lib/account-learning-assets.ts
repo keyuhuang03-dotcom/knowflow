@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { getKnowledgeRuntime } from "./w4/runtime";
 import { readBounded } from "./request-guard";
+import { getActivePracticeProtection } from "./w5/practice-access";
 
 // V1.1 engineering candidate. These rows live in the W3 Prisma database only;
 // W4's SQLite graph/home reads them through a read-only projection.
@@ -175,6 +176,7 @@ async function history(tx: Tx, kind: Kind, row: Row, nodeIds: string[], event: s
   }
 }
 async function listAll(userId: string, subjectId: string) {
+  const protection = await getActivePracticeProtection(userId);
   const mistakes = await prisma.$queryRaw<Row[]>`SELECT * FROM AccountMistake
     WHERE userId=${userId} AND subjectId=${subjectId} AND deletedAt IS NULL ORDER BY createdAt,id`;
   const notes = await prisma.$queryRaw<Row[]>`SELECT * FROM AccountNote
@@ -182,7 +184,8 @@ async function listAll(userId: string, subjectId: string) {
   const understandings = await prisma.$queryRaw<Row[]>`SELECT * FROM AccountUnderstanding
     WHERE userId=${userId} AND subjectId=${subjectId} AND deletedAt IS NULL ORDER BY createdAt,id`;
   const assets = await Promise.all([
-    ...mistakes.map(async (row) => publicAsset("mistake", row, await mistakeLinks(prisma, row.id))),
+    ...mistakes.filter((row) => !protection.mistakeIds.has(row.id))
+      .map(async (row) => publicAsset("mistake", row, await mistakeLinks(prisma, row.id))),
     ...notes.map(async (row) => publicAsset("note", row, await noteLinks(prisma, row.id), await noteAttachments(prisma, row.id, userId))),
     ...understandings.map((row) => publicAsset("understanding", row, [String(row.nodeId)])),
   ]);
@@ -398,12 +401,20 @@ async function softDelete(userId: string, kind: "note" | "understanding", id: st
 async function getAsset(userId: string, kind: Kind, id: string) {
   const value = kind === "mistake" ? await aliveMistake(prisma, userId, id)
     : kind === "note" ? await aliveNote(prisma, userId, id) : await aliveUnderstanding(prisma, userId, id);
+  if (kind === "mistake" && (await getActivePracticeProtection(userId)).mistakeIds.has(id)) {
+    fail(409, "PRACTICE_RESOURCE_PROTECTED",
+      "Practice is in progress; answer-bearing resources are unavailable until formal submit or abandon.");
+  }
   const links = kind === "mistake" ? await mistakeLinks(prisma, id)
     : kind === "note" ? await noteLinks(prisma, id) : [String((value as Row & { nodeId: string }).nodeId)];
   return Response.json({ data: publicAsset(kind, value, links, kind === "note" ? await noteAttachments(prisma, id, userId) : []) });
 }
 
 async function getHistory(userId: string, kind: Kind, id: string) {
+  if (kind === "mistake" && (await getActivePracticeProtection(userId)).mistakeIds.has(id)) {
+    fail(409, "PRACTICE_RESOURCE_PROTECTED",
+      "Practice is in progress; answer-bearing resources are unavailable until formal submit or abandon.");
+  }
   type H = { revision: number; event: string; createdAt: Date; snapshot: string };
   let rows: H[];
   if (kind === "mistake") {

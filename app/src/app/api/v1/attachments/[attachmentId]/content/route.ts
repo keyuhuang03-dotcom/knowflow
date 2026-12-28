@@ -5,6 +5,7 @@ import { withAccountAccess } from "@/lib/auth-v1";
 import { imageType } from "@/lib/mistake-files";
 import { prisma } from "@/lib/prisma";
 import { getMaterialRuntime } from "@/lib/w5/material-runtime";
+import { getActivePracticeProtection } from "@/lib/w5/practice-access";
 
 export const runtime = "nodejs";
 
@@ -21,6 +22,16 @@ async function readContent(req: Request, userId: string, { params }: Context) {
   const { attachmentId } = await params;
   const missing = () => error(404, "RESOURCE_NOT_FOUND");
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(attachmentId)) return missing();
+  const protection = await getActivePracticeProtection(userId);
+  if (protection.attachmentIds.has(attachmentId)) {
+    return Response.json({
+      error: {
+        code: "PRACTICE_RESOURCE_PROTECTED",
+        message: "Practice is in progress; answer-bearing resources are unavailable until formal submit or abandon.",
+        requestId: randomUUID(),
+      },
+    }, { status: 409, headers: responseHeaders });
+  }
 
   const unavailable = () => error(503, "ATTACHMENT_UNAVAILABLE");
   const [item] = await prisma.$queryRaw<{ storageKey: string; mimeType: string; byteSize: number; sha256: string }[]>`

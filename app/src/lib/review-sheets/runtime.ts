@@ -9,6 +9,7 @@ import {
   type ReviewSheetSource, type ReviewUnderstandingSource,
 } from "./core";
 import { renderReviewSheetHtml } from "./html";
+import { getActivePracticeProtection } from "@/lib/w5/practice-access";
 
 type Row = Record<string, unknown>;
 const unavailable = (message = "当前权威知识库或个人资产来源暂不可用") =>
@@ -95,7 +96,9 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
       .filter((row) => typeof row.body === "string" && row.body.trim()).map((row) => ({
         id: row.id, revision: row.revision, nodeId: row.nodeId, body: row.body, createdAt: iso(row.createdAt),
       }));
-    const mistakes: ReviewMistakeSource[] = mistakeRows.map((row) => ({
+    const protection = await getActivePracticeProtection(owner);
+    const visibleMistakeRows = mistakeRows.filter((row) => !protection.mistakeIds.has(row.id));
+    const mistakes: ReviewMistakeSource[] = visibleMistakeRows.map((row) => ({
       id: row.id, revision: row.revision, title: row.title, content: row.content,
       userNote: row.userNote, createdAt: iso(row.createdAt),
       linkedNodeIds: row.nodeLinks.map((link) => link.nodeId),
@@ -106,7 +109,7 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
     const history = await prisma.accountMistakeHistory.findMany({
       where: {
         userId: owner, revision: 1, event: "w5-mistake-return",
-        mistakeId: { in: mistakeRows.map((row) => row.id) },
+        mistakeId: { in: visibleMistakeRows.map((row) => row.id) },
       },
       select: { mistakeId: true, snapshot: true },
     });
