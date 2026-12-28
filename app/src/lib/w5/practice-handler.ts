@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import openapi from './practice-openapi.json'
 import type { MistakeReturnInput, MistakeReturnResult } from './mistake-return'
+import type { ActivePracticeProtection } from './practice-access'
 import {
   approvedReview, latestReview, reviewBlocks, reviewReceipt, type QuestionReview, type ReviewBlock,
 } from './practice-review'
@@ -203,6 +204,9 @@ export type PracticeHandlerDependencies = {
   download?: (owner: string, id: string) => Buffer | undefined | null
   afterCreateExport?: () => void
   returnMistake?: (input: MistakeReturnInput) => MistakeReturnResult
+  /** Current persisted active-attempt protection, read inside the request transaction. */
+  activeProtection?: (owner: string) => ActivePracticeProtection
+  currentMistakeRevision?: (owner: string, id: string) => number | undefined
 }
 
 type MaterialQuestionLike = {
@@ -283,7 +287,7 @@ function mapMaterialQuestion(material: MaterialPracticeSnapshot, question: Mater
  */
 export function createPracticeHandler({
   stores, select, selectMistakes, listPracticeSets = () => [], loadMaterialSet, resolveAttachment = () => false,
-  transaction = work => work(), download, afterCreateExport, returnMistake,
+  transaction = work => work(), download, afterCreateExport, returnMistake, activeProtection, currentMistakeRevision,
 }: PracticeHandlerDependencies) {
   const { sets, setHeads, attempts, exports, grades, operations, exportInputs, references } = stores
   const scope = (owner: string, id: string) => JSON.stringify([owner, id])
@@ -294,6 +298,44 @@ export function createPracticeHandler({
   const reviewIndexKey = (owner: string) => scope(owner, 'question-reviews')
   const reviewsOf = (owner: string): QuestionReview[] =>
     (setHeads.get(reviewIndexKey(owner)) as QuestionReview[] | undefined) ?? []
+  const noProtection = (): ActivePracticeProtection => ({
+    mistakeIds: new Set(), attachmentIds: new Set(), materialSetIds: new Set(), materialJobIds: new Set(),
+  })
+  const protectionFor = (owner: string) => activeProtection?.(owner) ?? noProtection()
+  const hasCurrentReview = (owner: string, set: PracticeSet) => set.items.every(item => {
+    if (item.source.kind !== 'mistake') return true
+    if (currentMistakeRevision && currentMistakeRevision(owner, item.source.id) !== item.source.revision) return false
+    const review = approvedReview(reviewsOf(owner), item.source)
+    const reference = references.get(setReference(owner, set.id, set.revision, item.id)) as Reference | undefined
+    return Boolean(review && JSON.stringify(review.blocks) === JSON.stringify(item.blocks) &&
+      review.referenceText === reference?.text)
+  })
+  const itemProtected = (protection: ActivePracticeProtection, item: Pick<Item, 'id' | 'blocks' | 'source'>) => {
+    if (item.source?.kind === 'mistake' &&
+      (protection.mistakeIds.has(item.source.id) || protection.mistakeIds.has(item.id))) return true
+    if (item.source?.kind === 'question-set' && protection.materialSetIds.has(item.source.id)) return true
+    return Array.isArray(item.blocks) &&
+      item.blocks.some(block => block.kind === 'image' && protection.attachmentIds.has(block.value))
+  }
+  const protectedItem = (owner: string, attemptId: string, itemId: string | undefined) => {
+    if (!itemId) return false
+    const attempt = attempts.get(scope(owner, attemptId)) as Attempt | undefined
+    const item = attempt?.items.find(candidate => candidate.id === itemId)
+    return Boolean(item && itemProtected(protectionFor(owner), item))
+  }
+  const protectedExportSource = (owner: string, source: ExportSource | undefined) => {
+    if (!source || source.kind === 'authority') return true
+    const protection = protectionFor(owner)
+    const linkedSet = getSet(owner, source.setId, source.setRevision)
+    if (!linkedSet || !isTrusted(linkedSet) || linkedSet.items.some(item => itemProtected(protection, item))) return true
+    if (source.attemptId) {
+      const linkedAttempt = attempts.get(scope(owner, source.attemptId)) as Attempt | undefined
+      if (!linkedAttempt || !isTrusted(linkedAttempt) || linkedAttempt.status !== 'SUBMITTED' ||
+          linkedAttempt.setId !== source.setId || linkedAttempt.setRevision !== source.setRevision ||
+          linkedAttempt.items.some(item => itemProtected(protection, item))) return true
+    }
+    return !source.attemptId && !hasCurrentReview(owner, linkedSet)
+  }
   /** Replace raw authority blocks with the explicitly approved revision. */
   const reviewed = (owner: string, items: Item[]): { items: Item[]; references: Reference[] } | null => {
     const reviews = reviewsOf(owner)
@@ -363,6 +405,9 @@ export function createPracticeHandler({
       const item = items.find(candidate => candidate.source.kind === 'mistake' && candidate.source.id === source.id)
       if (!item) return missing()
       if (item.source.revision !== source.revision) return failure(409, 'REVISION_CONFLICT')
+      if (protectionFor(owner).mistakeIds.has(source.id) && value.action === 'APPROVE') {
+        return failure(409, 'PRACTICE_RESOURCE_PROTECTED')
+      }
       const list = reviewsOf(owner)
       const prior = latestReview(list, source)
       const now = new Date().toISOString()
@@ -385,7 +430,8 @@ export function createPracticeHandler({
     const url = new URL(request.url)
     if (url.pathname === '/api/v1/practice/question-reviews') {
       if (request.method === 'GET') {
-        return send(success(200, { items: reviewsOf(owner).map(reviewReceipt) }))
+        const protectedIds = protectionFor(owner).mistakeIds
+        return send(success(200, { items: reviewsOf(owner).filter(record => !protectedIds.has(record.source.id)).map(reviewReceipt) }))
       }
       if (request.method === 'POST') return reviewMutation(request, owner)
       return send(missing())
@@ -423,13 +469,15 @@ export function createPracticeHandler({
         const { data } = reply[1] as { data: unknown }
         switch (op) {
           case 'listPracticeSets':
-            return success(reply[0], { items: (data as { items: PracticeSet[] }).items.map(publicSet) })
+            return success(reply[0], { items: (data as { items: PracticeSet[] }).items
+              .filter(set => hasCurrentReview(owner, set)).map(publicSet) })
           case 'composePracticeSet':
           case 'composePracticeSetFromMistakes':
           case 'composePracticeSetFromMaterial':
           case 'getPracticeSet':
           case 'revisePracticeSet':
           case 'addPracticeSetItems':
+            if (!hasCurrentReview(owner, data as PracticeSet)) return reviewRequired()
             return success(reply[0], publicSet(data as PracticeSet))
           case 'deletePracticeSet':
             return success(reply[0], { ...publicSet(data as PracticeSet), deletedAt: (data as PracticeSet).deletedAt })
@@ -450,7 +498,43 @@ export function createPracticeHandler({
         if (existing && (existing as { policyVersion?: number }).policyVersion !== 2) return reviewRequired()
         if (existing && existing.answerPolicy !== 1 &&
           ['previewA4Export', 'requestA4Export', 'retryA4Export'].includes(op)) return failure(409, 'INVALID_STATE')
-        if (existing?.reply) return visibleReply(existing.reply)
+        if (existing?.reply) {
+          const protection = protectionFor(owner)
+          const cached = existing.reply[0] < 300 && !Buffer.isBuffer(existing.reply[1])
+            ? (existing.reply[1] as { data?: unknown }).data : undefined
+          if (op === 'recordManualJudgment' || op === 'reviseReference') {
+            const result = cached as { itemId?: string; answer?: { itemId?: string } } | undefined
+            if (protectedItem(owner, id, result?.answer?.itemId ?? result?.itemId)) {
+              return failure(409, 'PRACTICE_RESOURCE_PROTECTED')
+            }
+          }
+          if (op === 'submitPracticeAttempt' || op === 'getPracticeAttempt') {
+            const result = cached as Attempt | undefined
+            if (result?.autoGrades?.length) {
+              const kept = result.autoGrades.filter(grade => {
+                const item = result.items.find(candidate => candidate.id === grade.itemId)
+                return !item || !itemProtected(protection, item)
+              })
+              if (kept.length !== result.autoGrades.length) {
+                return visibleReply(success(existing.reply[0], { ...result, autoGrades: kept }))
+              }
+            }
+          }
+          if (op === 'previewA4Export' || op === 'requestA4Export') {
+            const result = cached as { source?: ExportSource } | undefined
+            if (protectedExportSource(owner, result?.source)) return failure(409, 'PRACTICE_RESOURCE_PROTECTED')
+          }
+          if (op === 'getA4Export' || op === 'retryA4Export') {
+            const result = cached as ExportJob | undefined
+            if (protectedExportSource(owner, result?.source)) return failure(409, 'PRACTICE_RESOURCE_PROTECTED')
+          }
+          if (op === 'returnPracticeMistake') {
+            const current = attempts.get(scope(owner, id)) as Attempt | undefined
+            const item = current?.items.find(candidate => candidate.id === input.itemId)
+            if (item && itemProtected(protection, item)) return failure(409, 'PRACTICE_RESOURCE_PROTECTED')
+          }
+          return visibleReply(existing.reply)
+        }
         const set = getSet(owner, id, requestedRevision ?? setHeads.get(scope(owner, id)) as number)
         const attempt = attempts.get(scope(owner, id)) as Attempt | undefined
         const exportJob = exports.get(scope(owner, id)) as ExportJob | undefined
@@ -611,6 +695,7 @@ export function createPracticeHandler({
             if (!source) { reply = failure(409, 'REVISION_CONFLICT'); break }
             if (source.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
             if (!isTrusted(source)) { reply = reviewRequired(); break }
+            if (!hasCurrentReview(owner, source)) { reply = reviewRequired(); break }
             const created: Attempt = {
               id: randomUUID(), setId: input.setId as string, setRevision: input.setRevision as number,
               revision: 1, status: 'IN_PROGRESS', items: source.items.map(publicItem), answers: [],
@@ -637,9 +722,20 @@ export function createPracticeHandler({
             reply = success(200, abandoned)
             break
           }
-          case 'getPracticeAttempt':
-            reply = attempt ? (isTrusted(attempt) ? success(200, attempt) : reviewRequired()) : missing()
+          case 'getPracticeAttempt': {
+            if (!attempt) { reply = missing(); break }
+            if (!isTrusted(attempt)) { reply = reviewRequired(); break }
+            let result = attempt
+            if (attempt.status === 'SUBMITTED' && attempt.autoGrades?.length) {
+              const protection = protectionFor(owner)
+              result = { ...attempt, autoGrades: attempt.autoGrades.filter(grade => {
+                const item = attempt.items.find(candidate => candidate.id === grade.itemId)
+                return !item || !itemProtected(protection, item)
+              }) }
+            }
+            reply = success(200, result)
             break
+          }
           case 'savePracticeAnswers':
           case 'submitPracticeAttempt': {
             if (!attempt) { reply = missing(); break }
@@ -680,7 +776,16 @@ export function createPracticeHandler({
               }
             }
             attempts.set(scope(owner, id), next)
-            reply = success(200, next)
+            if (op === 'submitPracticeAttempt') {
+              const protection = protectionFor(owner)
+              const kept = (next.autoGrades ?? []).filter(grade => {
+                const item = next.items.find(candidate => candidate.id === grade.itemId)
+                return !item || !itemProtected(protection, item)
+              })
+              reply = success(200, { ...next, autoGrades: kept })
+            } else {
+              reply = success(200, next)
+            }
             break
           }
           case 'recordManualJudgment': {
@@ -689,6 +794,9 @@ export function createPracticeHandler({
             if (attempt.status !== 'SUBMITTED') { reply = failure(409, 'INVALID_STATE'); break }
             const item = attempt.items.find(x => x.id === input.itemId)
             if (!item) { reply = invalid(); break }
+            if (itemProtected(protectionFor(owner), item)) {
+              reply = failure(409, 'PRACTICE_RESOURCE_PROTECTED'); break
+            }
             const historyKey = scope(owner, id + ':' + input.itemId)
             const history = (grades.get(historyKey) as Grade[] | undefined) ?? []
             const revisions = (references.get(historyKey) as Reference[] | undefined) ?? []
@@ -717,6 +825,9 @@ export function createPracticeHandler({
             if (attempt.status !== 'SUBMITTED') { reply = failure(409, 'INVALID_STATE'); break }
             const item = attempt.items.find(x => x.id === input.itemId)
             if (!item) { reply = missing(); break }
+            if (itemProtected(protectionFor(owner), item)) {
+              reply = failure(409, 'PRACTICE_RESOURCE_PROTECTED'); break
+            }
             const grade = (grades.get(scope(owner, id + ':' + item.id)) as Grade[] | undefined)?.at(-1)
             if (attempt.revision !== input.attemptRevision || (grade && grade.revision !== input.judgmentRevision)) {
               reply = failure(409, 'REVISION_CONFLICT'); break
@@ -745,8 +856,12 @@ export function createPracticeHandler({
             }
             const history = <T,>(store: Store): T[] => attempt.items.flatMap(item =>
               (store.get(scope(owner, id + ':' + item.id)) as T[] | undefined) ?? [])
-            const autoGrades = attempt.autoGrades ?? []
-            const gradingStates: GradingState[] = attempt.items.map(item => {
+            const protection = protectionFor(owner)
+            const blockedItems = new Set(attempt.items
+              .filter(item => itemProtected(protection, item)).map(item => item.id))
+            const autoGrades = (attempt.autoGrades ?? []).filter(grade => !blockedItems.has(grade.itemId))
+            const gradingStates: GradingState[] = attempt.items
+              .filter(item => !blockedItems.has(item.id)).map(item => {
               const manual = ((grades.get(scope(owner, id + ':' + item.id)) as Grade[] | undefined) ?? []).at(-1)
               const automatic = autoGrades.filter(grade => grade.itemId === item.id).at(-1)
               if (manual) {
@@ -768,8 +883,10 @@ export function createPracticeHandler({
             })
             reply = success(200, {
               attempt: publicAttempt(attempt),
-              grades: history<Grade>(grades).map(grade => ({ ...grade, gradingMode: grade.gradingMode ?? 'MANUAL' as const })),
+              grades: history<Grade>(grades).filter(grade => !blockedItems.has(grade.answer.itemId))
+                .map(grade => ({ ...grade, gradingMode: grade.gradingMode ?? 'MANUAL' as const })),
               references: attempt.items.flatMap(item => {
+                if (blockedItems.has(item.id)) return []
                 const saved = references.get(scope(owner, id + ':' + item.id)) as Reference[] | undefined
                 return (saved ?? [])
                   .map(({ itemId, revision, text }) => ({ itemId, revision, text }))
@@ -783,6 +900,9 @@ export function createPracticeHandler({
             if (attempt.status !== 'SUBMITTED') { reply = failure(409, 'INVALID_STATE'); break }
             const item = attempt.items.find(x => x.id === input.itemId)
             if (!item) { reply = invalid(); break }
+            if (itemProtected(protectionFor(owner), item)) {
+              reply = failure(409, 'PRACTICE_RESOURCE_PROTECTED'); break
+            }
             const refKey = scope(owner, id + ':' + input.itemId)
             const history = (references.get(refKey) as Reference[] | undefined) ?? []
             const revision = history.at(-1)?.revision ?? item.referenceRevision
@@ -805,6 +925,7 @@ export function createPracticeHandler({
               ? attempts.get(scope(owner, input.attemptId)) as Attempt | undefined
               : undefined
             if (input.attemptId && !submission) { reply = missing(); break }
+            if (!submission && !hasCurrentReview(owner, source)) { reply = reviewRequired(); break }
             if (submission && !isTrusted(submission)) { reply = reviewRequired(); break }
             if (submission && (!source || submission.setId !== source.id || submission.setRevision !== source.revision ||
               submission.status !== 'SUBMITTED')) {
@@ -818,6 +939,9 @@ export function createPracticeHandler({
             const items = (submission ? submission.items : source ? source.items : select(owner, input.scope as PracticeInput))?.map(publicItem)
             if (!items) { reply = failure(503, 'ASSET_RULES_UNAVAILABLE'); break }
             if (!items.length) { reply = failure(409, 'NO_ELIGIBLE_QUESTIONS'); break }
+            if (items.some(item => itemProtected(protectionFor(owner), item))) {
+              reply = failure(409, 'PRACTICE_RESOURCE_PROTECTED'); break
+            }
             const exportReferences = submission && (input.sections ?? []).includes('answer') ? items.flatMap(item => {
               const current = (references.get(scope(owner, submission.id + ':' + item.id)) as Reference[] | undefined)?.at(-1)
               return current ? [current] : []
@@ -837,10 +961,17 @@ export function createPracticeHandler({
             break
           }
           case 'getA4Export':
-            reply = exportJob?.answerPolicy === 1 ? success(200, exportJob) : missing()
+            if (exportJob?.answerPolicy !== 1) { reply = missing(); break }
+            if (protectedExportSource(owner, exportJob.source)) {
+              reply = failure(409, 'PRACTICE_RESOURCE_PROTECTED'); break
+            }
+            reply = success(200, exportJob)
             break
           case 'retryA4Export': {
             if (exportJob?.answerPolicy !== 1) { reply = missing(); break }
+            if (protectedExportSource(owner, exportJob.source)) {
+              reply = failure(409, 'PRACTICE_RESOURCE_PROTECTED'); break
+            }
             if (exportJob.status !== 'FAILED') { reply = failure(409, 'INVALID_STATE'); break }
             if ((exportJob.revision ?? 1) !== input.expectedRevision) {
               reply = failure(409, 'REVISION_CONFLICT')
@@ -853,6 +984,9 @@ export function createPracticeHandler({
           }
           case 'downloadA4Export': {
             if (exportJob?.answerPolicy !== 1) { reply = missing(); break }
+            if (protectedExportSource(owner, exportJob.source)) {
+              reply = failure(409, 'PRACTICE_RESOURCE_PROTECTED'); break
+            }
             const pdf = exportJob.status === 'READY' ? download?.(owner, id) : undefined
             reply = pdf ? [200, pdf] : failure(503, 'EXPORT_UNAVAILABLE')
             break

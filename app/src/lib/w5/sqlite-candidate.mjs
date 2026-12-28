@@ -110,6 +110,8 @@ export function openAuthority(w3Path, w4Path, practicePath) {
       ORDER BY a.createdAt, a.id, l.nodeId`);
     const attachment = w3.prepare(`SELECT storageKey, mimeType, byteSize, sha256 FROM Attachment
       WHERE userId = ? AND id = ? AND state = 'READY'`);
+    const mistakeRevision = w3.prepare(`SELECT revision FROM AccountMistake
+      WHERE userId = ? AND id = ? AND deletedAt IS NULL`);
     return {
       selectMistakes(owner, subjectId, catalogVersion, ids) {
         const nodes = new Set(catalog.all(subjectId, catalogVersion).map(row => row.node_id));
@@ -147,6 +149,7 @@ export function openAuthority(w3Path, w4Path, practicePath) {
         return [...snapshots.values()];
       },
       resolveAttachment: (owner, id) => attachment.get(owner, id),
+      currentMistakeRevision: (owner, id) => mistakeRevision.get(owner, id)?.revision,
       close() { try { w4.close(); } finally { w3.close(); } },
     };
   } catch (error) { try { w4?.close(); } finally { w3.close(); } throw error; }

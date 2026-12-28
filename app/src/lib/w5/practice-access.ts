@@ -62,11 +62,36 @@ export function collectActivePracticeProtection(owner: string): ActivePracticePr
 export async function getActivePracticeProtection(owner: string): Promise<ActivePracticeProtection> {
   const result = collectActivePracticeProtection(owner)
   if (result.mistakeIds.size) {
-    const links = await prisma.accountMistakeAttachment.findMany({
-      where: { userId: owner, mistakeId: { in: [...result.mistakeIds] } },
-      select: { attachmentId: true },
-    })
+    const mistakeIds = [...result.mistakeIds]
+    const [links, mistakes, history] = await Promise.all([
+      prisma.accountMistakeAttachment.findMany({
+        where: { userId: owner, mistakeId: { in: mistakeIds } },
+        select: { attachmentId: true },
+      }),
+      prisma.accountMistake.findMany({
+        where: { userId: owner, id: { in: mistakeIds } },
+        select: { content: true },
+      }),
+      prisma.accountMistakeHistory.findMany({
+        where: { userId: owner, mistakeId: { in: mistakeIds } },
+        select: { snapshot: true },
+      }),
+    ])
     for (const link of links) result.attachmentIds.add(link.attachmentId)
+    const protectLegacyImages = (content: string) => {
+      for (const marker of content.matchAll(/\[原题插图[:：]\s*([\w-]{1,128})\]/gu)) {
+        result.attachmentIds.add(marker[1])
+      }
+    }
+    for (const mistake of mistakes) protectLegacyImages(mistake.content)
+    for (const entry of history) {
+      const snapshot = JSON.parse(entry.snapshot) as { content?: unknown; attachmentIds?: unknown } | null
+      if (typeof snapshot?.content === "string") protectLegacyImages(snapshot.content)
+      if (!Array.isArray(snapshot?.attachmentIds)) continue
+      for (const id of snapshot.attachmentIds) {
+        if (typeof id === "string" && /^[\w-]{1,128}$/u.test(id)) result.attachmentIds.add(id)
+      }
+    }
   }
   return result
 }

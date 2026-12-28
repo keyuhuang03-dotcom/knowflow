@@ -44,6 +44,7 @@ try{
   const w3AttachmentId='w3-local-attachment-fixture';
   const w3AttachmentBytes=fixture('retryOnce').bytes;
   accountDb.prepare("INSERT INTO Attachment(id,userId,storageKey,mimeType,byteSize,sha256,state,createdAt,updatedAt) VALUES(?,?,?,?,?,?,'READY',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").run(w3AttachmentId,accounts[0].id,'w3-local-attachment-fixture','image/png',w3AttachmentBytes.length,createHash('sha256').update(w3AttachmentBytes).digest('hex'));
+  accountDb.prepare('INSERT INTO AccountMistakeAttachment(userId,mistakeId,attachmentId,position) VALUES(?,?,?,0)').run(accounts[0].id,'w5-selected-1',w3AttachmentId);
   accountDb.close();
   const w4=new DatabaseSync(knowledge);
   w4.exec(`CREATE TABLE knowledge_system(subject_id TEXT, is_active INTEGER, current_version_id TEXT);
@@ -57,6 +58,7 @@ try{
   const browser=[process.env.W5_BROWSER,join(process.env.ProgramFiles??'','Google','Chrome','Application','chrome.exe'),join(process.env['ProgramFiles(x86)']??'','Microsoft','Edge','Application','msedge.exe')].find(x=>x&&existsSync(x));
   const env=Object.fromEntries(Object.entries(process.env).filter(([n])=>/^(path|home|tmp|temp|systemroot|windir|programfiles|programfiles\(x86\))$/i.test(n)));
   Object.assign(env,{DATABASE_URL:'file:'+auth,W2_AUTH_PROFILE:'integration',W2_PRIVATE_ATTACHMENT_ROOT:join(dir,'w2'),W3_PDF_PRIVATE_ROOT:join(dir,'pdf'),W4_KNOWLEDGE_DB_PATH:knowledge,W5_MATERIAL_DB_PATH:material,W5_BROWSER:browser??'',DEEPSEEK_API_KEY:'',MISTAKE_AI_API_KEY:'',NEXT_TELEMETRY_DISABLED:'1',HOSTNAME:'127.0.0.1',PORT:String(port)});
+  Object.assign(env,{W3_AI_MODE:'archive-replay',W3_AI_ISOLATED_STORE:join(dir,'w3-ai-replay.sqlite')});
   const authBefore=createHash('sha256').update(readFileSync(auth)).digest('hex');
   server=spawn(process.execPath,['scripts/start-web.mjs'],{env,stdio:'inherit'});
   const base='http://127.0.0.1:'+port+'/api/v1/', [a,b]=accounts;
@@ -64,9 +66,9 @@ try{
     const h={};if(who)h.Authorization='Bearer '+who.token;if(expected)h['X-Expected-User-Id']=expected;if(method!=='GET'&&key){h['Idempotency-Key']=key;}if(body!==undefined)h['Content-Type']='application/json';
     const res=await fetch(base+path,{method,headers:h,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});requests++;
     const type=res.headers.get('content-type')||'';const v=type.includes('json')?await res.json():Buffer.from(await res.arrayBuffer());
-    assert.equal(res.status,status,method+' '+path+' '+JSON.stringify(v).slice(0,800));
+    assert.ok([status].flat().includes(res.status),method+' '+path+' '+res.status+' '+JSON.stringify(v).slice(0,800));
     if(path.startsWith('practice/'))assert.equal(res.headers.get('cache-control'),'private, no-store');
-    return status>=400?v.error:(type.includes('json')?v.data:v);
+    return res.status>=400?v.error:(type.includes('json')?v.data:v);
   }
   for(let i=0;;i++){assert.ok(i<160&&server.exitCode===null);try{await fetch(base+'auth/session',{signal:AbortSignal.timeout(2000)});break;}catch{await delay(250);}}
   assert.equal((await call('GET','auth/session',200)).user.id,a.id);
@@ -174,6 +176,13 @@ try{
   await call('POST',batchPath,409,a,{...batchBody,title:'异体'},batchKey);
   assert.equal((await call('GET',path+'sets',200)).items.length,listBefore+1);
   const one=await call('POST',batchPath,201,a,{...batchBody,mistakeIds:['w5-selected-1']});
+  const archiveJob=await call('POST','ai-intake',202,a,{attachmentId:w3AttachmentId});
+  const archive = new DatabaseSync(env.W3_AI_ISOLATED_STORE);
+  try {
+    archive.prepare("INSERT INTO AiReplayVersion(owner,job,version,origin,payload) VALUES(?,?,1,'AI_REPLAY',?)")
+      .run(a.id,archiveJob.jobId,JSON.stringify({questions:[{id:1,units:[{prompt:'求极限',latex:'x^2',answer:'PRIVATE_ARCHIVE_ANSWER',reasoning:'PRIVATE_ARCHIVE_REASON'}]}]}));
+    archive.prepare("UPDATE AiReplayJob SET status='READY', version=1 WHERE id=?").run(archiveJob.jobId);
+  } finally { archive.close(); }
   const batchAttempt=await call('POST',path+'attempts',201,a,{setId:one.id,setRevision:1});
   const batchExport={title:'P1 公式与答案隔离',sections:['mistake','answer'],layout:'FOLLOW_QUESTION',
     setId:one.id,setRevision:1,attemptId:batchAttempt.id};
@@ -182,12 +191,45 @@ try{
   await call('GET',path+'attempts/'+batchAttempt.id+'/history',404,b);
   await call('POST',path+'export-preview',409,a,batchExport);
   await call('POST',path+'exports',409,a,batchExport);
+  const concurrentAttempt=await call('POST',path+'attempts',201,a,{setId:one.id,setRevision:1});
+  const sourceImagePath='attachments/'+w3AttachmentId+'/content';
+  assert.equal((await call('GET',sourceImagePath,409)).code,'PRACTICE_RESOURCE_PROTECTED');
+  await call('GET',sourceImagePath,404,b);
+  assert.equal((await call('GET','ai-intake/'+archiveJob.jobId+'?version=1',409)).code,'PRACTICE_RESOURCE_PROTECTED');
+  await call('GET','ai-intake/'+archiveJob.jobId+'/history',409);
+  await call('GET','ai-intake/'+archiveJob.jobId,404,b);
+  assert.doesNotMatch(JSON.stringify(await call('GET',reviewPath,200)),/P1_PRIVATE/);
   await call('POST',path+'attempts/'+batchAttempt.id+'/submission',200,a,{expectedRevision:1});
+  assert.deepEqual((await call('GET',path+'attempts/'+batchAttempt.id+'/history',200)).references,[]);
+  await call('GET',sourceImagePath,409);
+  const abandonPath=path+'attempts/'+concurrentAttempt.id+'/abandon';
+  const abandonKey=randomUUID();
+  const abandoned=await call('POST',abandonPath,200,a,{expectedRevision:1},abandonKey);
+  assert.equal(abandoned.status,'ABANDONED');
+  assert.deepEqual(await call('POST',abandonPath,200,a,{expectedRevision:1},abandonKey),abandoned);
+  await call('POST',path+'attempts/'+concurrentAttempt.id+'/submission',409,a,{expectedRevision:abandoned.revision});
+  assert.deepEqual(await call('GET',sourceImagePath,200),w3AttachmentBytes);
+  assert.match(JSON.stringify(await call('GET','ai-intake/'+archiveJob.jobId+'?version=1',200)),/PRIVATE_ARCHIVE_ANSWER/);
+  console.log('PASS same-source attempts keep the original attachment and submitted references protected until formal abandon');
   const batchHistory=await call('GET',path+'attempts/'+batchAttempt.id+'/history',200);
   assert.match(batchHistory.references[0].text,/P1_PRIVATE_ANSWER[\s\S]+P1_PRIVATE_REASON/);
   assert.deepEqual(batchHistory.autoGrades,[]);
   const selectedPreview=await call('POST',path+'export-preview',200,a,batchExport);
   assert.match(selectedPreview.references[0].text,/P1_PRIVATE_ANSWER/);
+  const racingAttempt=await call('POST',path+'attempts',201,a,{setId:one.id,setRevision:1});
+  const racePath=path+'attempts/'+racingAttempt.id;
+  const terminals=await Promise.all(['submission','abandon'].map(operation=>
+    call('POST',racePath+'/'+operation,[200,409],a,{expectedRevision:1})));
+  const terminal=terminals.find(result=>result.status);
+  assert.ok(['SUBMITTED','ABANDONED'].includes(terminal?.status));
+  assert.equal(terminals.filter(result=>result.code==='REVISION_CONFLICT').length,1);
+  assert.equal((await call('GET',racePath,200)).status,terminal.status);
+  await call('GET',sourceImagePath,200);
+  console.log('PASS competing submit and abandon have exactly one terminal result');
+  const reviewRevoked=await call('POST',reviewPath,200,a,{subjectId:'math',catalogVersion:'v1',
+    mistakeId:authorityMistakeId,sourceRevision:1,action:'REVOKE'});
+  assert.equal(reviewRevoked.status,'REVOKED');
+  assert.equal((await call('POST',path+'attempts',409,a,{setId:mistakeSet.id,setRevision:1})).code,'QUESTION_REVIEW_REQUIRED');
   console.log('PASS selected mistakes 1/50, ordered atomic batch, replay, owner isolation and submitted review-only basis');
   const start=await call('POST',path+'attempts',201,a,{setId:set.id,setRevision:1});
   assert.equal(start.status,'IN_PROGRESS');assert.equal(start.revision,1);assert.equal(start.items.length,2);
@@ -311,6 +353,22 @@ try{
   const formulaPdf=await call('GET',path+'exports/'+formulaJob.id+'/content',200,a);
   assert.equal(formulaPdf.subarray(0,5).toString(),'%PDF-');
   await call('GET',path+'exports/'+formulaJob.id+'/content',404,b);
+  const questionOnlyJob=await call('POST',path+'exports',202,a,{
+    title:'P1 仅题面',sections:['mistake'],layout:'AT_END',setId:one.id,setRevision:1,
+  });
+  let questionOnlyStatus=questionOnlyJob;
+  for(let i=0;i<240 && ['QUEUED','RUNNING'].includes(questionOnlyStatus.status);i++){
+    await delay(500);
+    questionOnlyStatus=await call('GET',path+'exports/'+questionOnlyJob.id,200,a);
+  }
+  assert.equal(questionOnlyStatus.status,'READY');
+  const questionOnlyPdf=await call('GET',path+'exports/'+questionOnlyJob.id+'/content',200,a);
+  assert.equal(questionOnlyPdf.subarray(0,5).toString(),'%PDF-');
+  await call('GET',path+'exports/'+questionOnlyJob.id+'/content',404,b);
+  if(artifactDir){
+    mkdirSync(artifactDir,{recursive:true});
+    writeFileSync(join(artifactDir,'w5-question-only.pdf'),questionOnlyPdf);
+  }
   if (artifactDir) { mkdirSync(artifactDir,{recursive:true}); writeFileSync(join(artifactDir,'w5-selected-formula.pdf'),formulaPdf); }
   if(artifactDir){mkdirSync(artifactDir,{recursive:true});writeFileSync(join(artifactDir,'w5-practice-export.pdf'),pdf);writeFileSync(join(artifactDir,'w5-practice-http-summary.json'),JSON.stringify({ok:true,requests,accounts:accounts.map(x=>x.id),materialSetId:materialSet.id,practiceSetId:set.id,attemptId:start.id,exportJobId:exportJob.id,pdfBytes:pdf.length,pdfSha256:createHash('sha256').update(pdf).digest('hex'),seededId,gradeItemId:gradeItem.id},null,2));}
   console.log('PASS A4 preview/render/download private',exportJob.id,pdf.length,'bytes');

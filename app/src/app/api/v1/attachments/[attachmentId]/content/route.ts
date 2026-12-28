@@ -22,16 +22,13 @@ async function readContent(req: Request, userId: string, { params }: Context) {
   const { attachmentId } = await params;
   const missing = () => error(404, "RESOURCE_NOT_FOUND");
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(attachmentId)) return missing();
-  const protection = await getActivePracticeProtection(userId);
-  if (protection.attachmentIds.has(attachmentId)) {
-    return Response.json({
+  const protectedResponse = () => Response.json({
       error: {
         code: "PRACTICE_RESOURCE_PROTECTED",
         message: "Practice is in progress; answer-bearing resources are unavailable until formal submit or abandon.",
         requestId: randomUUID(),
       },
     }, { status: 409, headers: responseHeaders });
-  }
 
   const unavailable = () => error(503, "ATTACHMENT_UNAVAILABLE");
   const [item] = await prisma.$queryRaw<{ storageKey: string; mimeType: string; byteSize: number; sha256: string }[]>`
@@ -52,6 +49,7 @@ async function readContent(req: Request, userId: string, { params }: Context) {
     try {
       const image = getMaterialRuntime().service.getImageContent(userId, attachmentId);
       if (!image) return missing();
+      if ((await getActivePracticeProtection(userId)).attachmentIds.has(attachmentId)) return protectedResponse();
       const bytes = Buffer.from(image.bytes);
       if (!Number.isSafeInteger(bytes.length) || bytes.length < 1 || bytes.length > 10 * 1024 * 1024 ||
           imageType(bytes) !== image.mimeType ||
@@ -69,6 +67,8 @@ async function readContent(req: Request, userId: string, { params }: Context) {
       return unavailable();
     }
   }
+
+  if ((await getActivePracticeProtection(userId)).attachmentIds.has(attachmentId)) return protectedResponse();
 
   const root = process.env.W2_PRIVATE_ATTACHMENT_ROOT;
   if (!root || !path.isAbsolute(root) || !/^[A-Za-z0-9_-]{1,128}$/.test(item.storageKey)) {

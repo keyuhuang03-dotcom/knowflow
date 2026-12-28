@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { readBounded } from "./request-guard";
-import { getActivePracticeProtection, practiceProtectedResponse } from "./w5/practice-access";
+import { collectActivePracticeProtection, getActivePracticeProtection, practiceProtectedResponse } from "./w5/practice-access";
 
 // W1 resources have no account ownership column, including their historical images and jobs.
 // Isolate W2 rows from legacy global lists, backup/restore, workers and file handlers.
@@ -212,6 +212,9 @@ export async function createOwned(req: Request, userId: string) {
       await writeHistory(tx, row, userId, "confirmed_created", knowledge.nodeIds);
       return { row, nodeIds: knowledge.nodeIds, replayed: false };
     });
+    if (result.replayed && collectActivePracticeProtection(userId).mistakeIds.has(result.row.id)) {
+      return practiceProtectedResponse();
+    }
     return Response.json(confirmedView(result.row, result.nodeIds, result.replayed, knowledge.attachmentIds), { status: result.replayed ? 200 : 201 });
   } catch (error) {
     if (error instanceof ConfirmedMistakeError) {

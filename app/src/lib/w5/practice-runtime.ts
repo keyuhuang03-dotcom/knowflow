@@ -6,6 +6,7 @@ import katex from 'katex'
 import { getMaterialRuntime } from './material-runtime'
 import { openAuthority } from './sqlite-candidate.mjs'
 import { createPracticeHandler, type PracticeHandlerDependencies } from './practice-handler'
+import { collectActivePracticeProtection } from './practice-access'
 import { authorizedExportImages, renderPdf } from './pdf-renderer.mjs'
 import { returnPracticeMistake } from './mistake-return'
 
@@ -18,10 +19,14 @@ type AttachmentRow = unknown
 type PracticeAuthority = {
   select: PracticeSelect
   selectMistakes: NonNullable<PracticeHandlerDependencies['selectMistakes']>
+  currentMistakeRevision: NonNullable<PracticeHandlerDependencies['currentMistakeRevision']>
   resolveAttachment: (owner: string, id: string) => AttachmentRow
   close: () => void
 }
-type ExportJob = { id: string; status: string; layout: string; pageFormat: string; revision?: number; answerPolicy?: 1 }
+type ExportJob = {
+  id: string; status: string; layout: string; pageFormat: string; revision?: number; answerPolicy?: 1
+  source?: { kind: 'authority' } | { kind: 'question-set'; setId: string; setRevision: number; attemptId?: string }
+}
 type ExportInput = {
   title: string
   layout: 'FOLLOW_QUESTION' | 'AT_END'
@@ -174,7 +179,21 @@ function openRuntime(): PracticeRuntime {
     if (!claim) return false
     const { key, job, token, owner, input } = claim
     try {
-      if (!input || job.answerPolicy !== 1) throw new Error('Export requires regeneration under the current answer policy')
+      if (!input || job.source?.kind !== 'question-set' || job.answerPolicy !== 1) {
+        throw new Error('Export requires regeneration under the current answer policy')
+      }
+      const active = collectActivePracticeProtection(owner)
+      const sourceProtected = input.items.some(item => {
+        const enriched = item as typeof item & {
+          source?: { kind?: string; id?: string }
+        }
+        if (enriched.source?.kind === 'mistake' && enriched.source.id &&
+          (active.mistakeIds.has(enriched.source.id) || active.mistakeIds.has(item.id))) return true
+        if (enriched.source?.kind === 'question-set' && enriched.source.id &&
+          active.materialSetIds.has(enriched.source.id)) return true
+        return item.blocks.some(block => block.kind === 'image' && active.attachmentIds.has(block.value))
+      })
+      if (sourceProtected) throw new Error('Practice is in progress; answer-bearing export is withheld')
       const browser = defaultBrowser()
       const image = exportImage(owner)
       const bytes = await renderPdf(input, { browser, tempRoot: os.tmpdir(), latex, image })
@@ -205,6 +224,7 @@ function openRuntime(): PracticeRuntime {
     stores,
     select: authority.select,
     selectMistakes: authority.selectMistakes,
+    currentMistakeRevision: authority.currentMistakeRevision,
     listPracticeSets,
     loadMaterialSet,
     resolveAttachment: authority.resolveAttachment,
@@ -212,6 +232,7 @@ function openRuntime(): PracticeRuntime {
     download,
     afterCreateExport: kick,
     returnMistake: input => returnPracticeMistake(w3Path, w4Path, input),
+    activeProtection: collectActivePracticeProtection,
   })
   const timer = setInterval(kick, 250)
   timer.unref?.()

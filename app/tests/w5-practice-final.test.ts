@@ -106,7 +106,7 @@ const authorityItems = [
   { id: 'authority-axis', blocks: [{ kind: 'text' as const, value: '权威错题' }], source: { kind: 'mistake', id: 'mistake-axis', revision: 1 }, referenceRevision: 1 },
 ]
 
-function setup() {
+function setup(activeProtection?: PracticeHandlerDependencies['activeProtection']) {
   const stores = newStores()
   const transaction = <T,>(work: () => T): T => {
     const snapshot = new Map(collections.map(name => [name, new Map(stores[name].data)]))
@@ -129,6 +129,7 @@ function setup() {
     },
     loadMaterialSet: (owner, id, revision) => owner === 'owner-a' && id === materials[revision]?.id ? structuredClone(materials[revision]) : null,
     resolveAttachment: () => true,
+    activeProtection,
   })
   let sequence = 0
   const call = async (owner: string, method: string, path: string, body?: unknown, key?: string) => {
@@ -355,4 +356,53 @@ test('A4 sources are explicit: authority scope or immutable set/version, never a
   const composed2 = await call('owner-a', 'POST', '/sets/from-material', { materialSetId: materials[1].id, materialSetRevision: 1 })
   const attempt2 = await call('owner-a', 'POST', '/attempts', { setId: composed2.json.data.id, setRevision: 1 })
   assert.equal((await call('owner-a', 'POST', '/export-preview', { ...exportBody, attemptId: attempt2.json.data.id })).status, 409)
+})
+
+test('T02–T04 active practice dynamically withholds answers, grades, references, replays and A4 exports for the linked source', async () => {
+  const active: ReturnType<NonNullable<PracticeHandlerDependencies['activeProtection']>> = {
+    mistakeIds: new Set(), attachmentIds: new Set(), materialSetIds: new Set(), materialJobIds: new Set(),
+  }
+  const { call } = setup(() => active)
+  const composed = await call('owner-a', 'POST', '/sets/from-material', { materialSetId: materials[2].id, materialSetRevision: 2 })
+  const setId = composed.json.data.id
+  const started = await call('owner-a', 'POST', '/attempts', { setId, setRevision: 1 })
+  const attemptId = started.json.data.id
+  await call('owner-a', 'PUT', `/attempts/${attemptId}/answers`, {
+    expectedRevision: 1, answers: [{ itemId: q1.id, text: 'C', attachmentIds: [] }],
+  })
+  const submitKey = randomUUID()
+  const submitted = await call('owner-a', 'POST', `/attempts/${attemptId}/submission`, { expectedRevision: 2 }, submitKey)
+  assert.equal(submitted.status, 200)
+  assert.equal(submitted.json.data.autoGrades.length, 1)
+  const exportBody = { title: '动态保护导出', sections: ['mistake', 'answer'], layout: 'FOLLOW_QUESTION', setId, setRevision: 1, attemptId }
+  assert.equal((await call('owner-a', 'POST', '/export-preview', exportBody)).status, 200)
+
+  // A newer in-progress attempt on the same material makes the old attempt's
+  // answer/grading views protected again, even though that old attempt is SUBMITTED.
+  active.materialSetIds.add(materials[2].id)
+  const shieldedAttempt = await call('owner-a', 'GET', `/attempts/${attemptId}`)
+  assert.equal(shieldedAttempt.status, 200)
+  assert.deepEqual(shieldedAttempt.json.data.autoGrades, [])
+  const shieldedHistory = await call('owner-a', 'GET', `/attempts/${attemptId}/history`)
+  assert.equal(shieldedHistory.status, 200)
+  assert.deepEqual(shieldedHistory.json.data.autoGrades, [])
+  assert.deepEqual(shieldedHistory.json.data.grades, [])
+  assert.deepEqual(shieldedHistory.json.data.references, [])
+  assert.deepEqual(shieldedHistory.json.data.gradingStates, [])
+  const shieldedReplay = await call('owner-a', 'POST', `/attempts/${attemptId}/submission`, { expectedRevision: 2 }, submitKey)
+  assert.equal(shieldedReplay.status, 200)
+  assert.deepEqual(shieldedReplay.json.data.autoGrades, [])
+  assert.equal((await call('owner-a', 'POST', `/attempts/${attemptId}/judgments`, {
+    expectedRevision: 0, itemId: q1.id, outcome: 'INCORRECT', rationale: 'should be shielded', referenceRevision: 1,
+  })).json.error.code, 'PRACTICE_RESOURCE_PROTECTED')
+  assert.equal((await call('owner-a', 'POST', `/attempts/${attemptId}/references`, {
+    expectedRevision: 1, itemId: q1.id, text: 'C',
+  })).json.error.code, 'PRACTICE_RESOURCE_PROTECTED')
+  assert.equal((await call('owner-a', 'POST', '/export-preview', exportBody)).json.error.code, 'PRACTICE_RESOURCE_PROTECTED')
+  assert.equal((await call('owner-a', 'POST', '/exports', exportBody)).status, 409)
+
+  active.materialSetIds.clear()
+  assert.equal((await call('owner-a', 'GET', `/attempts/${attemptId}/history`)).json.data.autoGrades.length, 1)
+  assert.equal((await call('owner-a', 'GET', `/attempts/${attemptId}`)).json.data.autoGrades.length, 1)
+  assert.equal((await call('owner-a', 'POST', '/export-preview', exportBody)).status, 200)
 })
