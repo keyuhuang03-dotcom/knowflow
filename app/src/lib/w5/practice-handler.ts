@@ -293,7 +293,7 @@ export function createPracticeHandler({
     scope(owner, JSON.stringify(['review', setId, version, itemId]))
   const reviewIndexKey = (owner: string) => scope(owner, 'question-reviews')
   const reviewsOf = (owner: string): QuestionReview[] =>
-    (operations.get(reviewIndexKey(owner)) as QuestionReview[] | undefined) ?? []
+    (setHeads.get(reviewIndexKey(owner)) as QuestionReview[] | undefined) ?? []
   /** Replace raw authority blocks with the explicitly approved revision. */
   const reviewed = (owner: string, items: Item[]): { items: Item[]; references: Reference[] } | null => {
     const reviews = reviewsOf(owner)
@@ -372,7 +372,10 @@ export function createPracticeHandler({
         ...(blocks ? { blocks } : {}), ...(referenceText ? { referenceText } : {}), ...(note ? { note } : {}),
         createdAt: prior?.createdAt ?? now, updatedAt: now,
       }
-      operations.set(reviewIndexKey(owner), [...list, record])
+      // `operations` is append-only in the SQLite store (immutable document
+      // trigger). Human review decisions therefore live in the small mutable
+      // setHeads collection under a reserved key that cannot be a set UUID.
+      setHeads.set(reviewIndexKey(owner), [...list, record])
       return success(value.action === 'APPROVE' ? 201 : 200, reviewReceipt(record))
     })
     return send(reply)

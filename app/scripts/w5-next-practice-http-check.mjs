@@ -131,6 +131,20 @@ try{
   await call('POST',path+'sets/from-material',404,b,mapBody);
   console.log('PASS from-material mapping, list, replay/conflict, cross-account 404');
   const mistakeBody={subjectId:'math',catalogVersion:'v1',nodeIds:['math-continuity'],limit:20};
+  const reviewPath=path+'question-reviews';
+  const reviewBody=(mistakeId,blocks,extra={})=>({subjectId:'math',catalogVersion:'v1',mistakeId,sourceRevision:1,action:'APPROVE',blocks,...extra});
+  assert.equal((await call('POST',path+'sets',409,a,mistakeBody)).code,'QUESTION_REVIEW_REQUIRED');
+  assert.deepEqual((await call('GET',reviewPath,200)).items,[]);
+  const firstReview=await call('POST',reviewPath,201,a,reviewBody(authorityMistakeId,[{kind:'text',value:'求 f(x) 在 x=0 处的连续性类型。'}]));
+  assert.equal(firstReview.kind,'reviewed-question');assert.equal(firstReview.status,'APPROVED');
+  for(const id of selectedMistakes){
+    if(id===authorityMistakeId)continue;
+    if(id==='w5-selected-1'){
+      await call('POST',reviewPath,201,a,reviewBody(id,[{kind:'text',value:'求极限'},{kind:'latex',value:String.raw`\lim_{x\to0}x`}],{referenceText:'P1_PRIVATE_ANSWER $x^2$ P1_PRIVATE_REASON'}));
+    }else{
+      await call('POST',reviewPath,201,a,reviewBody(id,[{kind:'text',value:'合成公共题干 '+id.split('-').at(-1)}]));
+    }
+  }
   const mistakeSet=await call('POST',path+'sets',201,a,mistakeBody);
   assert.equal(mistakeSet.revision,1);assert.equal(mistakeSet.items.length,1);
   assert.deepEqual(mistakeSet.items[0].source,{kind:'mistake',id:authorityMistakeId,revision:1});
@@ -254,6 +268,8 @@ try{
   assert.equal(writer.prepare('SELECT count(*) n FROM AccountMistake WHERE userId=?').get(b.id).n,1);
   assert.equal(writer.prepare('PRAGMA integrity_check').get().integrity_check,'ok');writer.close();
   assert.deepEqual(await call('GET',path+'attempts/'+start.id+'/history',200),dataBefore);
+  assert.equal((await call('POST',path+'sets',409,a,mistakeBody)).code,'QUESTION_REVIEW_REQUIRED');
+  await call('POST',reviewPath,201,a,reviewBody(returned.mistakeId,[{kind:'text',value:'人工回流合成题面'}]));
   const projection=await call('POST',path+'sets',201,a,mistakeBody);
   assert.ok(projection.items.some(item=>item.source.id===returned.mistakeId));
   assert.equal((await call('POST',path+'sets',409,b,mistakeBody)).code,'NO_ELIGIBLE_QUESTIONS');
