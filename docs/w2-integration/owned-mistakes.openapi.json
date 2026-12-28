@@ -37,7 +37,8 @@
           "id": { "type": "string" },
           "title": { "type": "string" },
           "content": { "type": "string", "description": "Markdown，可含 LaTeX" },
-          "answer": { "type": "null", "description": "AccountMistake 当前持久化模型未提供答案字段" }
+          "answer": { "type": "null", "description": "AccountMistake 当前持久化模型未提供答案字段" },
+          "attachmentIds": { "type": "array", "maxItems": 6, "uniqueItems": true, "items": { "type": "string" }, "description": "按确认时顺序排列的本人私有图片附件 ID" }
         }
       }
     }

@@ -62,7 +62,7 @@ export function routes(db, objects, withAccountAccess) {
       if (!row) return error(404,'RESOURCE_NOT_FOUND');
       return json({operationId:row.operationId,kind:row.kind,state:'COMMITTED',nextAction:null,
         result:{resourceType:row.resultKind,resourceId:row.resultId,
-          path:row.resultKind === 'ATTACHMENT' ? contentPath(row.resultId) : jobPath(row.resultId)}});
+          path:row.resultKind === 'ATTACHMENT' ? contentPath(row.resultId) : row.resultKind === 'NOTE' ? '/api/v1/assets/notes/' + row.resultId : jobPath(row.resultId)}});
     }
     const file = /^\/api\/v1\/attachments\/([\w-]+)\/content$/.exec(path);
     const target = /^\/api\/v1\/intake-jobs\/([\w-]+)(\/retry)?$/.exec(path);
