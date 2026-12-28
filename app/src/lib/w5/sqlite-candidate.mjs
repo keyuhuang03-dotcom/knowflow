@@ -150,6 +150,9 @@ export function openAuthority(w3Path, w4Path, practicePath) {
       },
       resolveAttachment: (owner, id) => attachment.get(owner, id),
       currentMistakeRevision: (owner, id) => mistakeRevision.get(owner, id)?.revision,
+      isOriginal: (owner, digest) => Boolean(w3.prepare(
+        'SELECT 1 FROM Attachment WHERE userId=? AND sha256=? LIMIT 1'
+      ).get(owner, digest)),
       close() { try { w4.close(); } finally { w3.close(); } },
     };
   } catch (error) { try { w4?.close(); } finally { w3.close(); } throw error; }

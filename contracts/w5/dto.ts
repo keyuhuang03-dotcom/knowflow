@@ -6,7 +6,10 @@ export type Item = { id: string; blocks: Block[]; source: AssetRef; referenceRev
 export type QuestionSet = { id: string; revision: Revision; title: string; items: Item[]; deletedAt?: string };
 export type Start = { setId: string; setRevision: Revision };
 export type Answer = { itemId: string; text: string; attachmentIds: string[] };
-export type Attempt = Start & { id: string; revision: Revision; status: 'IN_PROGRESS' | 'SUBMITTED'; items: Item[]; answers: Answer[] };
+export type Attempt = Start & { id: string; revision: Revision; status: 'IN_PROGRESS' | 'SUBMITTED' | 'ABANDONED'; abandonedAt?: string; items: Item[]; answers: Answer[] };
+export type ReviewDecision = { subjectId: string; catalogVersion: string; mistakeId: string; sourceRevision: Revision } &
+  ({ action: 'APPROVE'; blocks: Block[]; referenceText?: string } | { action: 'REVOKE' });
+export type ApprovedFigure = { id: string; sha256: string };
 export type Transition = { expectedRevision: Revision };
 export type Save = Transition & { answers: Answer[] };
 export type EditSet = Transition & { title: string; itemIds: string[] };

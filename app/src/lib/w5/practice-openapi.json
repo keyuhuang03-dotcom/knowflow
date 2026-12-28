@@ -3647,7 +3647,8 @@
                           "type": "string",
                           "enum": [
                             "text",
-                            "latex"
+                            "latex",
+                            "image"
                           ]
                         },
                         "value": {

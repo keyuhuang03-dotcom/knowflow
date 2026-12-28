@@ -1,5 +1,6 @@
 import { prisma } from "../prisma"
 import { getMaterialRuntime } from "./material-runtime"
+import { approvedReview, type QuestionReview } from "./practice-review"
 
 /**
  * Server-side, persisted practice protection.  A source stays protected for the
@@ -16,7 +17,7 @@ export type ActivePracticeProtection = {
 
 type StoredAttempt = {
   status?: string
-  items?: { id?: string; source?: { kind?: string; id?: string }; blocks?: { kind?: string; value?: string }[] }[]
+  items?: { id?: string; source?: { kind?: string; id?: string; revision?: number }; blocks?: { kind?: string; value?: string }[] }[]
 }
 
 type PracticeDb = { prepare(sql: string): { all?: (...args: unknown[]) => unknown[] } }
@@ -27,6 +28,9 @@ export function collectActivePracticeProtection(owner: string): ActivePracticePr
     mistakeIds: new Set(), attachmentIds: new Set(), materialSetIds: new Set(), materialJobIds: new Set(),
   }
   const db = getMaterialRuntime().storage.db as unknown as PracticeDb
+  const reviewRow = db.prepare("SELECT payload FROM practice_document WHERE collection='setHeads' AND owner_id=? AND item_key='question-reviews'")
+    .all?.(owner)[0] as { payload: string } | undefined
+  const reviews: QuestionReview[] = reviewRow ? JSON.parse(reviewRow.payload) : []
   const rows = (db.prepare(
     "SELECT payload FROM practice_document WHERE collection = 'attempts' AND owner_id = ?",
   ).all?.(owner) ?? []) as { payload?: unknown }[]
@@ -44,6 +48,12 @@ export function collectActivePracticeProtection(owner: string): ActivePracticePr
       if (Array.isArray(item.blocks)) {
         for (const block of item.blocks) {
           if (block?.kind === "image" && typeof block.value === "string" && block.value) {
+            if (sourceKind === "mistake" && sourceId && item.source?.revision) {
+              const review = approvedReview(reviews, { kind: sourceKind, id: sourceId, revision: item.source.revision })
+              const figure = review?.figures?.find(entry => entry.id === block.value)
+              if (figure && db.prepare("SELECT 1 FROM w5_material_image WHERE owner_id=? AND id=? AND sha256=?")
+                .all?.(owner, figure.id, figure.sha256).length) continue
+            }
             result.attachmentIds.add(block.value)
           }
         }

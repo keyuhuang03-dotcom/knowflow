@@ -207,6 +207,7 @@ export type PracticeHandlerDependencies = {
   /** Current persisted active-attempt protection, read inside the request transaction. */
   activeProtection?: (owner: string) => ActivePracticeProtection
   currentMistakeRevision?: (owner: string, id: string) => number | undefined
+  figureDigest?: (owner: string, id: string) => string | undefined
 }
 
 type MaterialQuestionLike = {
@@ -287,7 +288,7 @@ function mapMaterialQuestion(material: MaterialPracticeSnapshot, question: Mater
  */
 export function createPracticeHandler({
   stores, select, selectMistakes, listPracticeSets = () => [], loadMaterialSet, resolveAttachment = () => false,
-  transaction = work => work(), download, afterCreateExport, returnMistake, activeProtection, currentMistakeRevision,
+  transaction = work => work(), download, afterCreateExport, returnMistake, activeProtection, currentMistakeRevision, figureDigest,
 }: PracticeHandlerDependencies) {
   const { sets, setHeads, attempts, exports, grades, operations, exportInputs, references } = stores
   const scope = (owner: string, id: string) => JSON.stringify([owner, id])
@@ -302,12 +303,15 @@ export function createPracticeHandler({
     mistakeIds: new Set(), attachmentIds: new Set(), materialSetIds: new Set(), materialJobIds: new Set(),
   })
   const protectionFor = (owner: string) => activeProtection?.(owner) ?? noProtection()
+  const validFigures = (owner: string, review: QuestionReview) =>
+    review.blocks?.every(block => block.kind !== 'image' || review.figures?.some(figure =>
+      figure.id === block.value && figure.sha256 === figureDigest?.(owner, block.value)))
   const hasCurrentReview = (owner: string, set: PracticeSet) => set.items.every(item => {
     if (item.source.kind !== 'mistake') return true
     if (currentMistakeRevision && currentMistakeRevision(owner, item.source.id) !== item.source.revision) return false
     const review = approvedReview(reviewsOf(owner), item.source)
     const reference = references.get(setReference(owner, set.id, set.revision, item.id)) as Reference | undefined
-    return Boolean(review && JSON.stringify(review.blocks) === JSON.stringify(item.blocks) &&
+    return Boolean(review && validFigures(owner, review) && JSON.stringify(review.blocks) === JSON.stringify(item.blocks) &&
       review.referenceText === reference?.text)
   })
   const itemProtected = (protection: ActivePracticeProtection, item: Pick<Item, 'id' | 'blocks' | 'source'>) => {
@@ -344,7 +348,7 @@ export function createPracticeHandler({
     for (const item of items) {
       if (item.source.kind !== 'mistake') return null
       const approval = approvedReview(reviews, item.source)
-      if (!approval?.blocks) return null
+      if (!approval?.blocks || !validFigures(owner, approval)) return null
       mapped.push({ ...item, blocks: approval.blocks.map(block => ({ ...block })) })
       if (approval.referenceText) {
         seeds.push({ itemId: item.id, revision: item.referenceRevision, text: approval.referenceText })
@@ -405,14 +409,30 @@ export function createPracticeHandler({
       const item = items.find(candidate => candidate.source.kind === 'mistake' && candidate.source.id === source.id)
       if (!item) return missing()
       if (item.source.revision !== source.revision) return failure(409, 'REVISION_CONFLICT')
-      if (protectionFor(owner).mistakeIds.has(source.id) && value.action === 'APPROVE') {
-        return failure(409, 'PRACTICE_RESOURCE_PROTECTED')
-      }
       const list = reviewsOf(owner)
       const prior = latestReview(list, source)
+      const key = request.headers.get('idempotency-key')
+      if (key && !/^[\w-]{1,128}$/.test(key)) return invalid()
+      const receiptKey = key && scope(owner, 'review:' + key.toLowerCase())
+      const fingerprint = JSON.stringify(canonical(value))
+      const receipt = receiptKey ? operations.get(receiptKey) as { fingerprint: string; reviewId: string } | undefined : undefined
+      if (receipt && receipt.fingerprint !== fingerprint) return failure(409, 'IDEMPOTENCY_CONFLICT')
+      if (receipt && (!prior || receipt.reviewId !== prior.id)) return reviewRequired()
+      if (protectionFor(owner).mistakeIds.has(source.id) && value.action === 'APPROVE' && prior) {
+        return failure(409, 'PRACTICE_RESOURCE_PROTECTED')
+      }
+      if (receipt && prior) return success(prior.status === 'APPROVED' ? 201 : 200, reviewReceipt(prior))
+      const figures = []
+      for (const block of blocks ?? []) {
+        if (block.kind !== 'image') continue
+        const sha256 = figureDigest?.(owner, block.value)
+        if (!sha256) return reviewRequired()
+        figures.push({ id: block.value, sha256 })
+      }
       const now = new Date().toISOString()
       const record: QuestionReview = {
         kind: 'question-review', schemaVersion: 1, id: randomUUID(), source,
+        ...(figures.length ? { figures } : {}),
         version: (prior?.version ?? 0) + 1, status: value.action === 'APPROVE' ? 'APPROVED' : 'REVOKED',
         ...(blocks ? { blocks } : {}), ...(referenceText ? { referenceText } : {}), ...(note ? { note } : {}),
         createdAt: prior?.createdAt ?? now, updatedAt: now,
@@ -421,6 +441,7 @@ export function createPracticeHandler({
       // trigger). Human review decisions therefore live in the small mutable
       // setHeads collection under a reserved key that cannot be a set UUID.
       setHeads.set(reviewIndexKey(owner), [...list, record])
+      if (receiptKey) operations.set(receiptKey, { fingerprint, reviewId: record.id })
       return success(value.action === 'APPROVE' ? 201 : 200, reviewReceipt(record))
     })
     return send(reply)

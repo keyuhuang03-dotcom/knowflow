@@ -5,7 +5,7 @@
 | 方法及路径（前缀 `/api/v1/practice`） | 请求及处理 |
 | --- | --- |
 | `GET /question-reviews` | 读取本人题面确认记录。进行中练习引用的来源暂不列出。 |
-| `POST /question-reviews` | 提交 `subjectId,catalogVersion,mistakeId,sourceRevision,action`。批准用 `APPROVE`，追加按序排列的 `blocks`（`text` 或 `latex`）及可选私有 `referenceText`。撤回用 `REVOKE`。成功返回确认记录和版本，状态分别为 201、200。当前确认接口每次调用都会记录决定。 |
+| `POST /question-reviews` | 提交 `subjectId,catalogVersion,mistakeId,sourceRevision,action`。批准用 `APPROVE`，追加按序排列的 `blocks`（`text`、`latex`、`image`）及可选私有 `referenceText`。撤回用 `REVOKE`。成功返回确认记录和版本，状态分别为 201、200。携带操作键时，同一决策重试返回仍有效的原记录。 |
 | `POST /sets/from-mistakes` | 提交 `subjectId,catalogVersion,title,mistakeIds`，接受 1–50 个不重复 ID，按请求顺序返回 201。任一项不合格则整批失败。 |
 | `POST /attempts` | 提交 `setId,setRevision`，返回 201 和 `IN_PROGRESS`。 |
 | `GET /attempts/{id}` | 恢复保存的题面、作答和状态。 |
@@ -25,4 +25,10 @@
 
 `POST /attempts` 当前共享契约只有题集标识和版本。现有后端回归分别覆盖普通筛选、材料题集和按错题 ID 批量组卷来源。Android 即时练习、整卷考试、错题重练仍需按各自入口进行联合验收。
 
-题面确认暂时只接受 `text` 和 `latex`。客户端不应把旧图片标记、附件 UUID 或完整 AI JSON 当作已确认公开素材。缺少可审核来源的图片继续受限。现有题面确认接口每次成功写入一条决策记录，客户端不能依赖同键重放旧确认回执。
+
+## 柯语联调清单
+
+1. 使用已有 Bearer、X-Expected-User-Id 和独立 Idempotency-Key。通过 POST /api/v1/practice/material-images 上传独立绘制或裁剪的安全题图。人工检查整个图片后，将返回的 ID 放入 APPROVE 的 blocks，例如 `{"kind":"image","value":"<material-image-id>"}`。同账号 W2 原附件摘要、提取任务原图及无法核验的 ID 不可用。服务端在确认记录 figures 中保存 id 和 sha256。图片只允许本人读取。
+2. 通过 GET /api/v1/attachments/{id}/content 读取，受限时显示校对或恢复练习提示，禁止改试原图 URL。REVOKE 使用新的操作键，重新确认亦需新键。旧确认回执与当前决策不一致时返回 409 QUESTION_REVIEW_REQUIRED。来源修订须重新确认，替换图使用新 ID。校对人员须确认图中没有解答或手写提示。摘要匹配无法判断重新编码或截图中的语义。
+3. 后端测试按三种业务场景组织。即时按节点 POST /sets，指定 nodeIds 与 limit。整卷读取选定题集全部 items 并保存全部作答。重练按序 POST /sets/from-mistakes。三者均以 setId、setRevision 调用 POST /attempts。Android 当前实际入口映射待客户端确认，页面、APK、设备联测 NOT RUN。
+4. 联调检查审批撤回、同源两版本并存、放弃与提交竞争、退出重登、B 账号拒绝和历史下载失效。历史访问情况 UNKNOWN。后台不能撤回已下载或缓存副本。

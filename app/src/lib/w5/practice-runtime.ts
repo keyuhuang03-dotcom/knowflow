@@ -17,6 +17,7 @@ type MaterialSetReader = (owner: string, id: string, revision: number | null) =>
 type MaterialImageRow = { mime_type: string; byte_size: number; sha256: string; content: Uint8Array }
 type AttachmentRow = unknown
 type PracticeAuthority = {
+  isOriginal: (owner: string, digest: string) => boolean
   select: PracticeSelect
   selectMistakes: NonNullable<PracticeHandlerDependencies['selectMistakes']>
   currentMistakeRevision: NonNullable<PracticeHandlerDependencies['currentMistakeRevision']>
@@ -225,6 +226,12 @@ function openRuntime(): PracticeRuntime {
     select: authority.select,
     selectMistakes: authority.selectMistakes,
     currentMistakeRevision: authority.currentMistakeRevision,
+    figureDigest(owner, id) {
+      const row = materialImage.get(owner, id) as MaterialImageRow | undefined
+      if (!row || row.byte_size > 4 * 1024 * 1024 || authority.isOriginal(owner, row.sha256) ||
+          db.prepare('SELECT 1 FROM w5_material_job WHERE owner_id=? AND source_attachment_id=?').get(owner, id)) return
+      if (createHash('sha256').update(row.content).digest('hex') === row.sha256) return row.sha256
+    },
     listPracticeSets,
     loadMaterialSet,
     resolveAttachment: authority.resolveAttachment,

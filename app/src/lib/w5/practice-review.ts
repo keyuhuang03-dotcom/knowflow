@@ -1,11 +1,10 @@
 /** A human-reviewed public question stem.
  *
- * Only text and LaTeX are accepted here. Original screenshots are deliberately
- * excluded because they can contain the owner's handwriting and the answer.
+ * Images require independent server verification before approval.
  * The source revision is part of the identity, so an approval never silently
  * carries over to a later revision of the source mistake.
  */
-export type ReviewBlock = { kind: 'text' | 'latex'; value: string }
+export type ReviewBlock = { kind: 'text' | 'latex' | 'image'; value: string }
 
 export type QuestionReview = {
   kind: 'question-review'
@@ -15,6 +14,7 @@ export type QuestionReview = {
   version: number
   status: 'APPROVED' | 'REVOKED'
   blocks?: ReviewBlock[]
+  figures?: { id: string; sha256: string }[]
   referenceText?: string
   note?: string
   createdAt: string
@@ -34,9 +34,11 @@ export function reviewBlocks(value: unknown): ReviewBlock[] | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
     const block = raw as Record<string, unknown>
     if (Object.keys(block).some(key => key !== 'kind' && key !== 'value')) return null
-    if (block.kind !== 'text' && block.kind !== 'latex') return null
+    if (block.kind !== 'text' && block.kind !== 'latex' && block.kind !== 'image') return null
     if (typeof block.value !== 'string') return null
     const value = block.value.trim()
+    if (block.kind === 'image' && !/^[\w-]{1,128}$/.test(value)) return null
+    if (/\[原题插图[:：]|【正确选项】|解析思路[:：]/u.test(value)) return null
     if (!value || value.length > 12000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) return null
     blocks.push({ kind: block.kind, value })
   }

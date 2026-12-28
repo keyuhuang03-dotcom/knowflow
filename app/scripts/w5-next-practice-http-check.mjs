@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import sharp from 'sharp';
 import {spawn} from 'node:child_process';
 import {createHash,randomBytes,randomUUID,scryptSync} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
@@ -76,6 +77,7 @@ try{
   const env=Object.fromEntries(Object.entries(process.env).filter(([n])=>/^(path|home|tmp|temp|systemroot|windir|programfiles|programfiles\(x86\))$/i.test(n)));
   Object.assign(env,{DATABASE_URL:'file:'+auth,W2_AUTH_PROFILE:'integration',W2_PRIVATE_ATTACHMENT_ROOT:join(dir,'w2'),W3_PDF_PRIVATE_ROOT:join(dir,'pdf'),W4_KNOWLEDGE_DB_PATH:knowledge,W5_MATERIAL_DB_PATH:material,W5_BROWSER:browser??'',DEEPSEEK_API_KEY:'',MISTAKE_AI_API_KEY:'',NEXT_TELEMETRY_DISABLED:'1',HOSTNAME:'127.0.0.1',PORT:String(port)});
   Object.assign(env,{W3_AI_MODE:'archive-replay',W3_AI_ISOLATED_STORE:join(dir,'w3-ai-replay.sqlite')});
+  env.W4_KNOWLEDGE_ASSET_SOURCE='w3';
   const authBefore=createHash('sha256').update(readFileSync(auth)).digest('hex');
   const startServer=()=>spawn(process.execPath,['scripts/start-web.mjs'],{env,stdio:'inherit'});
   server=startServer();
@@ -94,7 +96,7 @@ try{
     });
     assert.ok([status].flat().includes(res.status),method+' '+path+' '+res.status+' '+JSON.stringify(v).slice(0,800));
     if(path.startsWith('practice/'))assert.equal(res.headers.get('cache-control'),'private, no-store');
-    return res.status>=400?v.error:(type.includes('json')?v.data:v);
+    return res.status>=400?v.error:(type.includes('json')?(v.data??v):v);
   }
   async function waitForServer(){
     for(let i=0;;i++){
@@ -167,11 +169,16 @@ try{
   console.log('PASS from-material mapping, list, replay/conflict, cross-account 404');
   const mistakeBody={subjectId:'math',catalogVersion:'v1',nodeIds:['math-continuity'],limit:20};
   const reviewPath=path+'question-reviews';
+  const diagram=await sharp(Buffer.from('<svg width="240" height="90" xmlns="http://www.w3.org/2000/svg"><path d="M10 80L60 10L220 80Z" fill="none" stroke="blue" stroke-width="4"/></svg>')).png().toBuffer();
+  const figure=await call('POST',path+'material-images',201,a,{
+    fileName:'triangle.png',mimeType:'image/png',contentBase64:diagram.toString('base64'),
+  });
   const publicUnits=[
     {kind:'text',value:'[合成验收] 题目\n1. 选择正确答案：A.1 B.2'},
     {kind:'latex',value:String.raw`\lim_{x\to0}x`},
     {kind:'text',value:'{x∈ℝ}\n2. **计算**下列分式'},
     {kind:'latex',value:String.raw`\frac{1}{x+1}`},
+    {kind:'image',value:figure.id},
   ];
   const reviewBody=(mistakeId,blocks,extra={})=>({subjectId:'math',catalogVersion:'v1',mistakeId,sourceRevision:1,action:'APPROVE',blocks,...extra});
   assert.equal((await call('POST',path+'sets',409,a,mistakeBody)).code,'QUESTION_REVIEW_REQUIRED');
@@ -181,7 +188,11 @@ try{
   for(const id of selectedMistakes){
     if(id===authorityMistakeId)continue;
     if(id==='w5-selected-1'){
-      await call('POST',reviewPath,201,a,reviewBody(id,publicUnits,{referenceText:'P1_PRIVATE_ANSWER $x^2$ P1_PRIVATE_REASON'}));
+      const duplicate=await upload('retryOnce');
+      await call('POST',reviewPath,409,a,reviewBody(id,[{kind:'image',value:duplicate.id}]));
+      await call('POST',reviewPath,409,a,reviewBody(id,[{kind:'image',value:w3AttachmentId}]));
+      const approved=await call('POST',reviewPath,201,a,reviewBody(id,publicUnits,{referenceText:'P1_PRIVATE_ANSWER $x^2$ P1_PRIVATE_REASON'}));
+      assert.equal(approved.figures[0].sha256,createHash('sha256').update(diagram).digest('hex'));
     }else{
       await call('POST',reviewPath,201,a,reviewBody(id,[{kind:'text',value:'合成公共题干 '+id.split('-').at(-1)}]));
     }
@@ -233,6 +244,11 @@ try{
   await call('POST',path+'exports',409,a,batchExport);
   const concurrentAttempt=await call('POST',path+'attempts',201,a,{setId:one.id,setRevision:1});
   const sourceImagePath='attachments/'+w3AttachmentId+'/content';
+  const diagramPath='attachments/'+figure.id+'/content';
+  assert.deepEqual(await call('GET',diagramPath,200),diagram);
+  await call('GET',diagramPath,404,b);
+  await call('GET',diagramPath,401,null);
+  console.log('PASS independent approved diagram is owner-only; original and copied source refused');
   assert.equal((await call('GET',sourceImagePath,409)).code,'PRACTICE_RESOURCE_PROTECTED');
   await call('GET',sourceImagePath,404,b);
   assert.equal((await call('GET','ai-intake/'+archiveJob.jobId+'?version=1',409)).code,'PRACTICE_RESOURCE_PROTECTED');
@@ -464,11 +480,53 @@ try{
     return {id:a.id,token:session.accessToken};
   };
   const device1=await login();
+  const sheet={subjectId:'math',nodeIds:['math-limits'],contentTypes:['MISTAKES'],
+    assets:{mistakeIds:['w5-selected-1']}};
+  const graph='knowledge/personal-assets?subjectId=math';
+  const before=await call('POST','review-sheets/preview',200,a,sheet);
+  assert.match(JSON.stringify(before),/w5-selected-1"/);
+  assert.match(JSON.stringify(await call('GET',graph,200)),/w5-selected-1"/);
+  const quick=await call('POST',path+'sets',201,a,{...mistakeBody,nodeIds:['math-limits'],limit:1});
+  for(const [scenario,selected] of [['node-selection',quick],['whole-set',batch],['selected-mistake',one]]){
+    const startBody={setId:selected.id,setRevision:selected.revision};
+    const active=await call('POST',path+'attempts',201,a,startBody);
+    const parallel=await call('POST',path+'attempts',201,a,startBody);
+    assert.deepEqual(active.items,selected.items);
+    assert.doesNotMatch(JSON.stringify(active),/P1_PRIVATE/);
+    const endpoint=path+'attempts/'+active.id;
+    const answers=active.items.map(item=>({itemId:item.id,text:'A',attachmentIds:[]}));
+    const draft=await call('PUT',endpoint+'/answers',200,a,{expectedRevision:1,answers});
+    assert.deepEqual((await call('GET',endpoint,200,device1)).answers,answers);
+    await call('GET',sourceImagePath,409);
+    await call('POST',endpoint+'/submission',200,a,{expectedRevision:draft.revision});
+    assert.deepEqual((await call('GET',endpoint+'/history',200)).references,[]);
+    await call('GET',sourceImagePath,409);
+    await call('POST',path+'attempts/'+parallel.id+'/abandon',200,a,{expectedRevision:1});
+    await call('GET',sourceImagePath,200);
+    const item=active.items.find(candidate=>candidate.id==='w5-selected-1');
+    assert.ok(item);
+    await call('POST',endpoint+'/judgments',201,a,{itemId:item.id,expectedRevision:0,outcome:'CORRECT',
+      referenceRevision:item.referenceRevision,rationale:'synthetic review'});
+    const history=await call('GET',endpoint+'/history',200);
+    assert.equal(history.grades[0].outcome,'CORRECT');
+    const preview=await call('POST',path+'export-preview',200,a,{...batchExport,...startBody,attemptId:active.id});
+    assert.equal(preview.items.length,selected.items.length);
+    console.log('PASS backend scenario',scenario,active.items.length,'items');
+  }
   const resumed=await call('POST',path+'attempts',201,device1,{setId:one.id,setRevision:1});
   const savedOnDevice=await call('PUT',path+'attempts/'+resumed.id+'/answers',200,device1,{
     expectedRevision:resumed.revision,answers:[{itemId:resumed.items[0].id,text:'A',attachmentIds:[]}],
   });
   await call('GET',sourceImagePath,409,device1);
+  await call('POST','review-sheets/preview',404,device1,sheet);
+  await call('POST','review-sheets/pdf',404,device1,{...sheet,sourceDigest:before.sourceDigest});
+  await call('POST','review-sheets/preview',404,b,sheet);
+  for(const resource of [graph,'../mistakes']){
+    const projected=JSON.stringify(await call('GET',resource,200,device1));
+    assert.doesNotMatch(projected,/w5-selected-1"|P1_PRIVATE/);
+    assert.match(projected,/w5-selected-2"/);
+  }
+  console.log('PASS graph, mistake list, review-sheet preview and PDF reauthorization');
   const historicalPath=path+'exports/'+formulaJob.id;
   await call('GET',historicalPath,409,device1);
   await call('GET',historicalPath+'/content',409,device1);
@@ -492,6 +550,33 @@ try{
   await call('POST',path+'attempts/'+resumed.id+'/abandon',200,device3,{expectedRevision:savedOnDevice.revision});
   assert.deepEqual(await call('GET',historicalPath+'/content',200,device3),formulaPdf);
   assert.deepEqual(await call('GET',sourceImagePath,200,device3),w3AttachmentBytes);
+  const startOne=()=>call('POST',path+'attempts',201,a,{setId:one.id,setRevision:1});
+  const firstOld=await startOne(), secondOld=await startOne();
+  const revisionDb=new DatabaseSync(auth);
+  try {
+    assert.equal(revisionDb.prepare("UPDATE AccountMistake SET revision=2 WHERE userId=? AND id='w5-selected-1'").run(a.id).changes,1);
+  } finally { revisionDb.close(); }
+  await call('POST',path+'attempts',409,a,{setId:one.id,setRevision:1});
+  const selection={...batchBody,mistakeIds:['w5-selected-1']};
+  await call('POST',batchPath,409,a,selection);
+  const revisionTwo={...reviewBody('w5-selected-1',publicUnits),sourceRevision:2};
+  const approvalKey=randomUUID();
+  const secondReview=await call('POST',reviewPath,201,a,revisionTwo,approvalKey);
+  const latest=await call('POST',batchPath,201,a,selection);
+  assert.equal(latest.items[0].source.revision,2);
+  const current=await call('POST',path+'attempts',201,a,{setId:latest.id,setRevision:1});
+  await Promise.all([call('POST',path+'attempts/'+firstOld.id+'/submission',200,a,{expectedRevision:1}),
+    call('POST',path+'attempts/'+secondOld.id+'/abandon',200,a,{expectedRevision:1})]);
+  assert.deepEqual((await call('GET',path+'attempts/'+firstOld.id+'/history',200)).references,[]);
+  await call('GET',sourceImagePath,409);
+  await call('GET','ai-intake/'+archiveJob.jobId,409);
+  await call('POST',path+'attempts/'+current.id+'/abandon',200,a,{expectedRevision:1});
+  await call('GET',sourceImagePath,200);
+  assert.deepEqual(await call('POST',reviewPath,201,a,revisionTwo,approvalKey),secondReview);
+  await call('POST',reviewPath,200,a,{...revisionTwo,action:'REVOKE'});
+  await call('POST',reviewPath,409,a,revisionTwo,approvalKey);
+  await call('POST',batchPath,409,a,selection);
+  console.log('PASS cross-revision submit and abandon maintain protection until last termination; revocation blocks composition');
   console.log('PASS real login, logout, expiry, multiple sessions and historical PDF reauthorization with byte equality');
   console.log('W5_NEXT_PRACTICE_HTTP_PASS requests='+requests);
   }
