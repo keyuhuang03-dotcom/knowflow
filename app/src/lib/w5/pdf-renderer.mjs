@@ -41,13 +41,19 @@ export function authorizedExportImages(owner, resolveAttachment, objectsDir) {
 
 export function exportHtml(input, { latex, image }) {
   const references = new Map(input.references.map(item => [item.itemId, item.text]));
+  const math = value => {
+    try { return latex(value, { output: "mathml", trust: false, strict: "error", maxExpand: 100, maxSize: 10 }); }
+    catch { return `<span class="formula-fallback">${escape(value)}</span>`; }
+  };
+  const rich = value => value.split(/(\$\$[^$]+\$\$|\$[^$\n]+\$)/g).map((part, index) =>
+    index % 2 ? math(part.startsWith("$$") ? part.slice(2, -2) : part.slice(1, -1)) : escape(part)).join("");
   const answer = item => {
     const value = references.get(item.id);
-    return value === undefined ? "" : `<p class="answer">第 ${input.items.indexOf(item) + 1} 题答案：${escape(value)}</p>`;
+    return value === undefined ? "" : `<p class="answer">第 ${input.items.indexOf(item) + 1} 题答案：${rich(value)}</p>`;
   };
   const block = entry => {
     if (entry.kind === "latex") {
-      return `<p class="formula">${latex(entry.value, { output: "mathml", trust: false, strict: "error", maxExpand: 100, maxSize: 10 })}</p>`;
+      return `<p class="formula">${math(entry.value)}</p>`;
     }
     if (entry.kind === "image") {
       const src = image(entry.value);

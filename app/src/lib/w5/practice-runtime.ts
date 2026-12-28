@@ -20,7 +20,7 @@ type PracticeAuthority = {
   resolveAttachment: (owner: string, id: string) => AttachmentRow
   close: () => void
 }
-type ExportJob = { id: string; status: string; layout: string; pageFormat: string; revision?: number }
+type ExportJob = { id: string; status: string; layout: string; pageFormat: string; revision?: number; answerPolicy?: 1 }
 type ExportInput = {
   title: string
   layout: 'FOLLOW_QUESTION' | 'AT_END'
@@ -173,7 +173,7 @@ function openRuntime(): PracticeRuntime {
     if (!claim) return false
     const { key, job, token, owner, input } = claim
     try {
-      if (!input) throw new Error('Missing export input')
+      if (!input || job.answerPolicy !== 1) throw new Error('Export requires regeneration under the current answer policy')
       const browser = defaultBrowser()
       const image = exportImage(owner)
       const bytes = await renderPdf(input, { browser, tempRoot: os.tmpdir(), latex, image })
