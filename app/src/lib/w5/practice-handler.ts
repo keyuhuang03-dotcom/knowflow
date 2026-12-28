@@ -98,12 +98,13 @@ function publicAttempt(attempt: Attempt) {
     ...(attempt.status === 'SUBMITTED' && attempt.autoGrades ? { autoGrades: attempt.autoGrades } : {}),
   }
 }
-type PracticeSet = { id: string; revision: number; title: string; items: Item[]; deletedAt?: string }
+type PracticeSet = { id: string; revision: number; title: string; items: Item[]; deletedAt?: string; security?: 'structured-material-v1' }
 type Answer = { itemId: string; text: string; attachmentIds: string[] }
 type Attempt = {
   id: string; revision: number; status: 'IN_PROGRESS' | 'SUBMITTED'
   setId: string; setRevision: number; items: Item[]; answers: Answer[]
   autoGrades?: AutoGrade[]
+  security?: 'structured-material-v1'
 }
 type Reference = { itemId: string; revision: number; text: string; reviewOnly?: true }
 type Grade = {
@@ -167,6 +168,8 @@ const failure = (status: number, code: string): Reply =>
 const success = (status: number, data: unknown): Reply => [status, { data }]
 const missing = (): Reply => failure(404, 'RESOURCE_NOT_FOUND')
 const invalid = (): Reply => failure(400, 'INVALID_REQUEST')
+const reviewRequired = (): Reply => failure(409, 'QUESTION_REVIEW_REQUIRED')
+const isTrusted = (record: { security?: string } | undefined) => record?.security === 'structured-material-v1'
 
 export type PracticeHandlerDependencies = {
   stores: PracticeStores
@@ -258,7 +261,7 @@ function mapMaterialQuestion(material: MaterialPracticeSnapshot, question: Mater
  * supplies the owner and this file never reads an identity from the body.
  */
 export function createPracticeHandler({
-  stores, select, selectMistakes, listPracticeSets = () => [], loadMaterialSet, resolveAttachment = () => false,
+  stores, select, listPracticeSets = () => [], loadMaterialSet, resolveAttachment = () => false,
   transaction = work => work(), download, afterCreateExport, returnMistake,
 }: PracticeHandlerDependencies) {
   const { sets, setHeads, attempts, exports, grades, operations, exportInputs, references } = stores
@@ -342,6 +345,7 @@ export function createPracticeHandler({
       const response = transaction((): Reply => {
         const existing = key ? operations.get(key) as { fingerprint?: string; reply?: Reply; answerPolicy?: 1 } | undefined : undefined
         if (existing && existing.fingerprint !== fingerprint) return failure(409, 'IDEMPOTENCY_CONFLICT')
+        if (existing && (existing as { policyVersion?: number }).policyVersion !== 2) return reviewRequired()
         if (existing && existing.answerPolicy !== 1 &&
           ['previewA4Export', 'requestA4Export', 'retryA4Export'].includes(op)) return failure(409, 'INVALID_STATE')
         if (existing?.reply) return visibleReply(existing.reply)
@@ -351,33 +355,18 @@ export function createPracticeHandler({
         let reply: Reply
         switch (op) {
           case 'listPracticeSets':
-            reply = success(200, { items: listPracticeSets(owner).filter(item => !item.deletedAt) })
+            reply = success(200, { items: listPracticeSets(owner).filter(item => !item.deletedAt && isTrusted(item)) })
             break
           case 'composePracticeSet': {
-            const items = select(owner, input)
-            if (!items) { reply = failure(503, 'ASSET_RULES_UNAVAILABLE'); break }
-            if (!items.length) { reply = failure(409, 'NO_ELIGIBLE_QUESTIONS'); break }
-            const created: PracticeSet = { id: randomUUID(), revision: 1, title: '合成练习', items }
-            putSet(owner, created)
-            reply = success(201, created)
+            // Unreviewed authority mistakes are never safe to present as a practice stem.
+            // They remain readable only through their own explicitly protected source.
+            reply = reviewRequired()
             break
           }
           case 'composePracticeSetFromMistakes': {
-            const ids = input.mistakeIds as string[]
-            const title = input.title?.trim()
-            if (!title || title.length > 80 || ids.length < 1 || ids.length > 50 ||
-              new Set(ids).size !== ids.length || ids.some(id => !/^[A-Za-z0-9_-]{1,128}$/.test(id))) {
-              reply = invalid(); break
-            }
-            if (!selectMistakes) { reply = failure(503, 'SERVICE_UNAVAILABLE'); break }
-            const items = selectMistakes(owner, input.subjectId as string, input.catalogVersion as string, ids)
-            if (items === null) { reply = failure(409, 'REVISION_CONFLICT'); break }
-            if (items.length !== ids.length || items.some((item, i) => item.source.kind !== 'mistake' || item.source.id !== ids[i])) {
-              reply = missing(); break
-            }
-            const created: PracticeSet = { id: randomUUID(), revision: 1, title, items }
-            putSet(owner, created)
-            reply = success(201, created)
+            // No manual question-approval record exists yet. Fail closed rather than
+            // storing a lossy text-only projection of a private mistake as a stem.
+            reply = reviewRequired()
             break
           }
           case 'composePracticeSetFromMaterial': {
@@ -400,7 +389,7 @@ export function createPracticeHandler({
               if (mapped.seed) referenceSeeds.push(mapped.seed)
             }
             if (blocked) { reply = blocked; break }
-            const created: PracticeSet = { id: randomUUID(), revision: 1, title: material.title, items: mappedItems }
+            const created: PracticeSet = { id: randomUUID(), revision: 1, title: material.title, items: mappedItems, security: 'structured-material-v1' }
             putSet(owner, created)
             for (const seed of referenceSeeds) {
               references.set(setReference(owner, created.id, created.revision, seed.itemId),
@@ -410,10 +399,11 @@ export function createPracticeHandler({
             break
           }
           case 'getPracticeSet':
-            reply = set ? success(200, set) : missing()
+            reply = set ? (isTrusted(set) ? success(200, set) : reviewRequired()) : missing()
             break
           case 'revisePracticeSet': {
             if (!set) { reply = missing(); break }
+            if (!isTrusted(set)) { reply = reviewRequired(); break }
             if (set.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
             if (set.revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
             const items = new Map(set.items.map(item => [item.id, item]))
@@ -432,6 +422,7 @@ export function createPracticeHandler({
           }
           case 'deletePracticeSet': {
             if (!set) { reply = missing(); break }
+            if (!isTrusted(set)) { reply = reviewRequired(); break }
             if (set.revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
             if (set.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
             const deleted: PracticeSet = {
@@ -443,6 +434,7 @@ export function createPracticeHandler({
           }
           case 'addPracticeSetItems': {
             if (!set) { reply = missing(); break }
+            if (!isTrusted(set)) { reply = reviewRequired(); break }
             if (set.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
             if (set.revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
             if (!loadMaterialSet || !/^[a-z0-9-]{1,64}$/i.test(input.materialSetId ?? '')) { reply = invalid(); break }
@@ -484,9 +476,11 @@ export function createPracticeHandler({
             const source = getSet(owner, input.setId as string, input.setRevision as number)
             if (!source) { reply = failure(409, 'REVISION_CONFLICT'); break }
             if (source.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
+            if (!isTrusted(source)) { reply = reviewRequired(); break }
             const created: Attempt = {
               id: randomUUID(), setId: input.setId as string, setRevision: input.setRevision as number,
               revision: 1, status: 'IN_PROGRESS', items: source.items.map(publicItem), answers: [],
+              security: source.security,
             }
             attempts.set(scope(owner, created.id), created)
             for (const item of source.items) {
@@ -498,11 +492,12 @@ export function createPracticeHandler({
             break
           }
           case 'getPracticeAttempt':
-            reply = attempt ? success(200, attempt) : missing()
+            reply = attempt ? (isTrusted(attempt) ? success(200, attempt) : reviewRequired()) : missing()
             break
           case 'savePracticeAnswers':
           case 'submitPracticeAttempt': {
             if (!attempt) { reply = missing(); break }
+            if (!isTrusted(attempt)) { reply = reviewRequired(); break }
             if (attempt.revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
             if (attempt.status !== 'IN_PROGRESS') { reply = failure(409, 'INVALID_STATE'); break }
             if (input.answers && (new Set(input.answers.map(x => x.itemId)).size !== input.answers.length ||
@@ -544,6 +539,7 @@ export function createPracticeHandler({
           }
           case 'recordManualJudgment': {
             if (!attempt) { reply = missing(); break }
+            if (!isTrusted(attempt)) { reply = reviewRequired(); break }
             if (attempt.status !== 'SUBMITTED') { reply = failure(409, 'INVALID_STATE'); break }
             const item = attempt.items.find(x => x.id === input.itemId)
             if (!item) { reply = invalid(); break }
@@ -571,6 +567,7 @@ export function createPracticeHandler({
           }
           case 'returnPracticeMistake': {
             if (!attempt) { reply = missing(); break }
+            if (!isTrusted(attempt)) { reply = reviewRequired(); break }
             if (attempt.status !== 'SUBMITTED') { reply = failure(409, 'INVALID_STATE'); break }
             const item = attempt.items.find(x => x.id === input.itemId)
             if (!item) { reply = missing(); break }
@@ -594,6 +591,7 @@ export function createPracticeHandler({
           }
           case 'getAttemptHistory': {
             if (!attempt) { reply = missing(); break }
+            if (!isTrusted(attempt)) { reply = reviewRequired(); break }
             if (attempt.status !== 'SUBMITTED') {
               reply = success(200, { attempt: publicAttempt(attempt), grades: [], references: [],
                 autoGrades: [], gradingStates: [] })
@@ -636,6 +634,7 @@ export function createPracticeHandler({
           }
           case 'reviseReference': {
             if (!attempt) { reply = missing(); break }
+            if (!isTrusted(attempt)) { reply = reviewRequired(); break }
             if (attempt.status !== 'SUBMITTED') { reply = failure(409, 'INVALID_STATE'); break }
             const item = attempt.items.find(x => x.id === input.itemId)
             if (!item) { reply = invalid(); break }
@@ -652,13 +651,16 @@ export function createPracticeHandler({
           case 'requestA4Export': {
             if (Boolean(input.setId) !== Boolean(input.setRevision)) { reply = invalid(); break }
             if (!input.setId && !input.scope) { reply = invalid(); break }
+            if (!input.setId) { reply = reviewRequired(); break }
             if (input.setId && !setHeads.get(scope(owner, input.setId))) { reply = missing(); break }
             const source = input.setId ? getSet(owner, input.setId, input.setRevision as number) : undefined
             if (input.setId && !source) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            if (!source || !isTrusted(source)) { reply = reviewRequired(); break }
             const submission = input.attemptId
               ? attempts.get(scope(owner, input.attemptId)) as Attempt | undefined
               : undefined
             if (input.attemptId && !submission) { reply = missing(); break }
+            if (submission && !isTrusted(submission)) { reply = reviewRequired(); break }
             if (submission && (!source || submission.setId !== source.id || submission.setRevision !== source.revision ||
               submission.status !== 'SUBMITTED')) {
               reply = failure(409, 'INVALID_STATE')
@@ -714,7 +716,7 @@ export function createPracticeHandler({
             reply = missing()
         }
         reply = visibleReply(reply)
-        if (key && reply[0] < 300) operations.set(key, { fingerprint, reply, answerPolicy: 1 })
+        if (key && reply[0] < 300) operations.set(key, { fingerprint, reply, answerPolicy: 1, policyVersion: 2 })
         return reply
       })
       if (createdExport) afterCreateExport?.()
