@@ -55,6 +55,5 @@ export function approvedReview(reviews: QuestionReview[], source: ReviewSource):
 }
 
 export function reviewReceipt(review: QuestionReview): Omit<QuestionReview, 'kind'> & { kind: 'reviewed-question' } {
-  const { kind: _kind, ...rest } = review
-  return { kind: 'reviewed-question', ...rest }
+  return { ...review, kind: 'reviewed-question' }
 }

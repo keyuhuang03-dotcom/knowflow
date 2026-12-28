@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID,scryptSync} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -13,16 +13,20 @@ const {syntheticMaterialImage:fixture}=await import(pathToFileURL(resolve('src/l
 const dir=mkdtempSync(join(tmpdir(),'w5-next-practice-http-'));
 const artifactDir=process.env.W5_E2E_OUT_DIR;
 let server,db; let requests=0;
+const requestEvidence=[];
 try{
   const auth=join(dir,'auth.sqlite'),material=join(dir,'material.w5.sqlite'),knowledge=join(dir,'knowledge.sqlite');
   const accountDb=new DatabaseSync(auth);
   for(const d of readdirSync('prisma/migrations',{withFileTypes:true}).filter(d=>d.isDirectory()).sort((a,b)=>a.name.localeCompare(b.name)))accountDb.exec(readFileSync(join('prisma/migrations',d.name,'migration.sql'),'utf8'));
+  const testPassword=randomBytes(24).toString('base64url');
   const accounts=['w5-practice-a','w5-practice-b'].map(name=>{
     const id=randomUUID(),accountId=randomUUID(),token=randomBytes(32).toString('base64url');
     accountDb.prepare('INSERT INTO User(id,name,examDate) VALUES(?,?,CURRENT_TIMESTAMP)').run(id,name);
-    accountDb.prepare('INSERT INTO Account(id,userId,loginName,passwordHash) VALUES(?,?,?,?)').run(accountId,id,name,'synthetic');
+    const salt=randomBytes(16);
+    const verifier=scryptSync(testPassword,salt,64,{N:131072,r:8,p:1,maxmem:167772160});
+    accountDb.prepare('INSERT INTO Account(id,userId,loginName,passwordHash) VALUES(?,?,?,?)').run(accountId,id,name,`scrypt-v2:131072:8:1:${salt.toString('hex')}:${verifier.toString('hex')}`);
     accountDb.prepare('INSERT INTO AccountSession(id,accountId,tokenHash,expiresAt) VALUES(?,?,?,?)').run(randomUUID(),accountId,createHash('sha256').update('bearer\0'+token).digest('hex'),new Date(Date.now()+3600000).toISOString());
-    return {id,token};
+    return {id,token,name,accountId};
   });
   // Synthetic W3/W4 authority fixture: a confirmed AccountMistake linked to a stable W4 node.
   const authorityMistakeId='w5-mistake-projection-fixture';
@@ -35,7 +39,10 @@ try{
   const selectedMistakes = [authorityMistakeId];
   for (let i=1;i<=50;i++) {
     const id='w5-selected-'+i, owner=accounts[i===50 ? 1 : 0].id;
-    const content=i===1 ? JSON.stringify({units:[{prompt:'求极限',latex:String.raw`\lim_{x\to0}x`,answer:'P1_PRIVATE_ANSWER $x^2$',reasoning:'P1_PRIVATE_REASON'}]}) : '合成题干 '+i;
+    const content=i===1 ? JSON.stringify({units:[
+      {prompt:'[合成验收] 题目\n1. 选择正确答案：A.1 B.2',latex:String.raw`\lim_{x\to0}x`,answer:'P1_PRIVATE_ANSWER $x^2$',reasoning:'P1_PRIVATE_REASON'},
+      {prompt:'{x∈ℝ}\n2. **计算**下列分式',latex:String.raw`\frac{1}{x+1}`,answer:'P1_PRIVATE_UNIT_2',reasoning:'P1_PRIVATE_EXPLANATION_2'},
+    ]}) : '合成题干 '+i;
     accountDb.prepare("INSERT INTO AccountMistake(id,userId,subjectId,title,content,updatedAt) VALUES(?,?,'math',?,?,CURRENT_TIMESTAMP)").run(id,owner,id,content);
     accountDb.prepare("INSERT INTO AccountMistakeNode(mistakeId,nodeId) VALUES(?, 'math-limits')").run(id);
     accountDb.prepare("INSERT INTO AccountMistakeConfirmation(userId,actionId,requestHash,mistakeId) VALUES(?,?, 'synthetic-confirmed', ?)").run(owner,id,id);
@@ -75,8 +82,16 @@ try{
   const base='http://127.0.0.1:'+port+'/api/v1/', [a,b]=accounts;
   async function call(method,path,status,who=a,body,key=randomUUID(),expected=who?.id){
     const h={};if(who)h.Authorization='Bearer '+who.token;if(expected)h['X-Expected-User-Id']=expected;if(method!=='GET'&&key){h['Idempotency-Key']=key;}if(body!==undefined)h['Content-Type']='application/json';
+    // Represent the TLS terminator only on the isolated loopback fixture.
+    if(path==='auth/token')h['X-Forwarded-Proto']='https';
     const res=await fetch(base+path,{method,headers:h,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});requests++;
     const type=res.headers.get('content-type')||'';const v=type.includes('json')?await res.json():Buffer.from(await res.arrayBuffer());
+    requestEvidence.push({
+      method,path,account:who?.id===a.id?'A':who?.id===b.id?'B':'anonymous',
+      expected:status,status:res.status,code:v?.error?.code??null,
+      cacheControl:res.headers.get('cache-control'),
+      responseBytes:Buffer.isBuffer(v)?v.length:Buffer.byteLength(JSON.stringify(v)),
+    });
     assert.ok([status].flat().includes(res.status),method+' '+path+' '+res.status+' '+JSON.stringify(v).slice(0,800));
     if(path.startsWith('practice/'))assert.equal(res.headers.get('cache-control'),'private, no-store');
     return res.status>=400?v.error:(type.includes('json')?v.data:v);
@@ -152,6 +167,12 @@ try{
   console.log('PASS from-material mapping, list, replay/conflict, cross-account 404');
   const mistakeBody={subjectId:'math',catalogVersion:'v1',nodeIds:['math-continuity'],limit:20};
   const reviewPath=path+'question-reviews';
+  const publicUnits=[
+    {kind:'text',value:'[合成验收] 题目\n1. 选择正确答案：A.1 B.2'},
+    {kind:'latex',value:String.raw`\lim_{x\to0}x`},
+    {kind:'text',value:'{x∈ℝ}\n2. **计算**下列分式'},
+    {kind:'latex',value:String.raw`\frac{1}{x+1}`},
+  ];
   const reviewBody=(mistakeId,blocks,extra={})=>({subjectId:'math',catalogVersion:'v1',mistakeId,sourceRevision:1,action:'APPROVE',blocks,...extra});
   assert.equal((await call('POST',path+'sets',409,a,mistakeBody)).code,'QUESTION_REVIEW_REQUIRED');
   assert.deepEqual((await call('GET',reviewPath,200)).items,[]);
@@ -160,7 +181,7 @@ try{
   for(const id of selectedMistakes){
     if(id===authorityMistakeId)continue;
     if(id==='w5-selected-1'){
-      await call('POST',reviewPath,201,a,reviewBody(id,[{kind:'text',value:'求极限'},{kind:'latex',value:String.raw`\lim_{x\to0}x`}],{referenceText:'P1_PRIVATE_ANSWER $x^2$ P1_PRIVATE_REASON'}));
+      await call('POST',reviewPath,201,a,reviewBody(id,publicUnits,{referenceText:'P1_PRIVATE_ANSWER $x^2$ P1_PRIVATE_REASON'}));
     }else{
       await call('POST',reviewPath,201,a,reviewBody(id,[{kind:'text',value:'合成公共题干 '+id.split('-').at(-1)}]));
     }
@@ -190,6 +211,7 @@ try{
   assert.equal(batch.title,'已选错题');
   assert.deepEqual(batch.items.map(item=>item.source.id),batchBody.mistakeIds);
   assert.doesNotMatch(JSON.stringify(batch),/P1_PRIVATE/);
+  assert.deepEqual(batch.items.find(item=>item.id==='w5-selected-1').blocks,publicUnits);
   assert.equal(batch.items.find(item=>item.id==='w5-selected-1').blocks[1].value,String.raw`\lim_{x\to0}x`);
   await call('POST',batchPath,409,a,{...batchBody,title:'异体'},batchKey);
   assert.equal((await call('GET',path+'sets',200)).items.length,listBefore+1);
@@ -374,7 +396,8 @@ try{
   const pdf=await call('GET',path+'exports/'+exportJob.id+'/content',200,a);
   assert.ok(Buffer.isBuffer(pdf));assert.equal(pdf.subarray(0,4).toString(),'%PDF');assert.ok(pdf.length>3000);
   await call('GET',path+'exports/'+exportJob.id+'/content',404,b);
-  const formulaJob = await call('POST',path+'exports',202,a,batchExport);
+  const formulaKey=randomUUID();
+  const formulaJob = await call('POST',path+'exports',202,a,batchExport,formulaKey);
   let formulaStatus = formulaJob;
   for (let i=0;i<240;i++) {
     formulaStatus=await call('GET',path+'exports/'+formulaJob.id,200,a);
@@ -385,6 +408,23 @@ try{
   const formulaPdf=await call('GET',path+'exports/'+formulaJob.id+'/content',200,a);
   assert.equal(formulaPdf.subarray(0,5).toString(),'%PDF-');
   await call('GET',path+'exports/'+formulaJob.id+'/content',404,b);
+  const legacyJob=randomUUID(), unknownSourceJob=randomUUID();
+  const historical=new DatabaseSync(material);
+  try {
+    const add=historical.prepare("INSERT INTO practice_document VALUES('exports',?,?,?)");
+    const addPdf=historical.prepare('INSERT INTO practice_pdf VALUES(?,?,?)');
+    add.run(a.id,legacyJob,JSON.stringify({id:legacyJob,status:'READY'}));
+    add.run(a.id,unknownSourceJob,JSON.stringify({id:unknownSourceJob,status:'READY',answerPolicy:1}));
+    addPdf.run(a.id,legacyJob,formulaPdf);
+    addPdf.run(a.id,unknownSourceJob,formulaPdf);
+  } finally { historical.close(); }
+  for(const [id,expected] of [[legacyJob,404],[unknownSourceJob,409]]){
+    const resource=path+'exports/'+id;
+    await call('GET',resource,expected);
+    await call('GET',resource+'/content',expected);
+    await call('POST',resource+'/retry',expected,a,{expectedRevision:1});
+    await call('GET',resource+'/content',404,b);
+  }
   const questionOnlyJob=await call('POST',path+'exports',202,a,{
     title:'P1 仅题面',sections:['mistake'],layout:'AT_END',setId:one.id,setRevision:1,
   });
@@ -409,15 +449,58 @@ try{
   assert.equal(db.prepare('PRAGMA user_version').get().user_version,3);
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
   assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
+  for(const id of [legacyJob,unknownSourceJob]){
+    assert.deepEqual(Buffer.from(db.prepare('SELECT content FROM practice_pdf WHERE owner_id=? AND job_id=?').get(a.id,id).content),formulaPdf);
+  }
+  console.log('PASS old and source-less export status, retry and download stay restricted; original PDF bytes unchanged');
   assert.ok(statSync(material).ino!==statSync(auth).ino);
   assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('User','AccountMistake','knowledge_system')").get().n,0);
   const after=createHash('sha256').update(readFileSync(auth)).digest('hex');assert.equal(after,authBefore,'auth database bytes unchanged by W5');
   console.log('PASS W5 schema v2, SQLite integrity/foreign keys, W2 auth DB unchanged');
   await verifyT07();
+  const login=async()=>{
+    const session=await call('POST','auth/token',200,null,{username:a.name,password:testPassword});
+    assert.equal(session.user.id,a.id);
+    return {id:a.id,token:session.accessToken};
+  };
+  const device1=await login();
+  const resumed=await call('POST',path+'attempts',201,device1,{setId:one.id,setRevision:1});
+  const savedOnDevice=await call('PUT',path+'attempts/'+resumed.id+'/answers',200,device1,{
+    expectedRevision:resumed.revision,answers:[{itemId:resumed.items[0].id,text:'A',attachmentIds:[]}],
+  });
+  await call('GET',sourceImagePath,409,device1);
+  const historicalPath=path+'exports/'+formulaJob.id;
+  await call('GET',historicalPath,409,device1);
+  await call('GET',historicalPath+'/content',409,device1);
+  await call('GET',historicalPath+'/content',404,b);
+  await call('POST',path+'exports',409,device1,batchExport,formulaKey);
+  await call('POST',path+'export-preview',409,device1,batchExport);
+  await call('DELETE','auth/session',204,device1);
+  await call('GET','auth/session',401,device1);
+  await call('GET',path+'attempts/'+resumed.id,401,device1);
+  const device2=await login();
+  const device3=await login();
+  assert.equal((await call('GET',path+'attempts/'+resumed.id,200,device2)).status,'IN_PROGRESS');
+  assert.equal((await call('GET',path+'attempts/'+resumed.id,200,device3)).answers[0].text,'A');
+  const expire=new DatabaseSync(auth);
+  try {
+    expire.prepare('UPDATE AccountSession SET expiresAt=? WHERE accountId=? AND tokenHash=?')
+      .run('2000-01-01T00:00:00.000Z',a.accountId,createHash('sha256').update('bearer\0'+device2.token).digest('hex'));
+  } finally { expire.close(); }
+  await call('GET',sourceImagePath,401,device2);
+  await call('GET',sourceImagePath,409,device3);
+  await call('POST',path+'attempts/'+resumed.id+'/abandon',200,device3,{expectedRevision:savedOnDevice.revision});
+  assert.deepEqual(await call('GET',historicalPath+'/content',200,device3),formulaPdf);
+  assert.deepEqual(await call('GET',sourceImagePath,200,device3),w3AttachmentBytes);
+  console.log('PASS real login, logout, expiry, multiple sessions and historical PDF reauthorization with byte equality');
   console.log('W5_NEXT_PRACTICE_HTTP_PASS requests='+requests);
   }
 }catch(error){console.error('W5_NEXT_PRACTICE_HTTP_FAIL',error?.stack??String(error));process.exitCode=1;}
 finally{
+  if(artifactDir){
+    mkdirSync(artifactDir,{recursive:true});
+    writeFileSync(join(artifactDir,'w5-http-requests.json'),JSON.stringify(requestEvidence,null,2));
+  }
   try{db?.close();if(server&&server.exitCode===null&&server.signalCode===null){server.kill();await Promise.race([new Promise(r=>server.once('exit',r)),delay(3000)]);}}catch{}
   for(let i=0;i<10;i++){try{rmSync(dir,{recursive:true,force:true});break;}catch(error){if(i===9){console.error('W5_NEXT_PRACTICE_HTTP_CLEANUP',error?.code??'unknown');break;}await delay(250);}}
 }

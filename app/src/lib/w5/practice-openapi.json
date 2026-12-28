@@ -3703,6 +3703,8 @@
                   "SESSION_INVALID",
                   "RESOURCE_NOT_FOUND",
                   "NO_ELIGIBLE_QUESTIONS",
+                  "QUESTION_REVIEW_REQUIRED",
+                  "PRACTICE_RESOURCE_PROTECTED",
                   "ASSET_RULES_UNAVAILABLE",
                   "REVISION_CONFLICT",
                   "IDEMPOTENCY_CONFLICT",
