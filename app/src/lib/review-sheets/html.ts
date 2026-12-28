@@ -32,7 +32,8 @@ function richText(value: string): string {
 }
 
 function prose(value: string): string {
-  const lines = value.replace(/\r\n?/g, "\n").split("\n");
+  const lines = value.replace(/\r\n?/g, "\n").split(/(\$\$[^$]+\$\$)/g)
+    .flatMap((part, index) => index % 2 ? [part] : part.split("\n"));
   return lines.map((line) => {
     const heading = line.match(/^#{1,6}\s+(.+)$/);
     if (heading) return `<h4>${richText(heading[1])}</h4>`;

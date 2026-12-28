@@ -21,7 +21,9 @@ export function parseReplay(raw) {
   const result = JSON.parse(call.function.arguments);
   if (typeof result?.uncertainty !== 'string' || result.uncertainty.length > 12000 ||
       !validQuestions(result.questions) || result.questions.some(q => q.units.some(u =>
-        Object.values(u).some(v => /[\u0000-\u001f]/.test(v))))) throw Error('INVALID_RESPONSE');
+        Object.entries(u).some(([key, value]) =>
+          (key === 'latex' ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/ : /[\u0000-\u001f]/).test(value)))))
+    throw Error('INVALID_RESPONSE');
   return { questions: result.questions, uncertainty: result.uncertainty };
 }
 

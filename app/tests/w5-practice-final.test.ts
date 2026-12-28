@@ -56,6 +56,31 @@ const question = (id: string, answer: string) => ({
 })
 const q1 = question('question-axis-1', 'C')
 const q2 = question('question-proof-2', '证明过程略')
+
+test('legacy exercise snapshots and receipts keep protected fields server-side', async () => {
+  const { stores, call } = setup()
+  const key = (id: string) => JSON.stringify(['owner-a', id])
+  const item = { ...authorityItems[0], reasoning: 'hidden reasoning',
+    blocks: [{ kind: 'text', value: '{"question":"legacy","answer":"secret"}', explanation: 'hidden explanation' }] }
+  const attempt = { id: 'old-attempt', setId: 'old-set', setRevision: 1, revision: 1,
+    status: 'IN_PROGRESS', items: [item], answers: [], autoGrades: [{ outcome: 'CORRECT' }] }
+  stores.attempts.set(key(attempt.id), attempt)
+  stores.references.set(key(attempt.id + ':' + item.id), [{ itemId: item.id, revision: 1, text: 'secret' }])
+  const replayKey = '00000000-0000-4000-8000-000000000177'
+  stores.operations.set(key(replayKey), { fingerprint: JSON.stringify(['startPracticeAttempt', '',
+    { setId: 'old-set', setRevision: 1 }]), reply: [201, { data: attempt }] })
+  for (const result of [
+    await call('owner-a', 'GET', '/attempts/old-attempt'),
+    await call('owner-a', 'GET', '/attempts/old-attempt/history'),
+    await call('owner-a', 'POST', '/attempts', { setId: 'old-set', setRevision: 1 }, replayKey),
+  ]) {
+    assert.ok([200, 201].includes(result.status))
+    assert.doesNotMatch(JSON.stringify(result.json), /secret|hidden reasoning|hidden explanation|CORRECT/)
+  }
+  assert.equal((await call('owner-b', 'GET', '/attempts/old-attempt/history')).status, 404)
+  stores.exports.set(key('old-export'), { id: 'old-export', status: 'READY' })
+  assert.equal((await call('owner-a', 'GET', '/exports/old-export/content')).status, 404)
+})
 const material = (revision: number, items: ReturnType<typeof question>[]): MaterialPracticeSnapshot =>
   ({ id: 'material-axis-final', revision, title: `合成题集 v${revision}`, items })
 const materials: Record<number, MaterialPracticeSnapshot> = {
@@ -114,6 +139,11 @@ test('T05 explicit AUTO/MANUAL grading, replay, immutable references and regrade
   const started = await call('owner-a', 'POST', '/attempts', { setId, setRevision: 1 })
   assert.equal(started.status, 201)
   const attemptId = started.json.data.id as string
+  const beforeSubmit = await call('owner-a', 'GET', `/attempts/${attemptId}/history`)
+  assert.equal(beforeSubmit.status, 200)
+  assert.deepEqual(beforeSubmit.json.data.references, [])
+  assert.deepEqual(beforeSubmit.json.data.grades, [])
+  assert.deepEqual(beforeSubmit.json.data.autoGrades, [])
   const saved = await call('owner-a', 'PUT', `/attempts/${attemptId}/answers`, {
     expectedRevision: 1, answers: [{ itemId: q1.id, text: 'A', attachmentIds: [] }],
   })

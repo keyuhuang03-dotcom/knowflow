@@ -76,6 +76,35 @@ function valid(value: unknown, schema: JsonSchema): boolean {
 type Block = { kind: 'text' | 'latex' | 'image'; value: string }
 type AssetRef = { kind: string; id: string; revision: number }
 type Item = { id: string; blocks: Block[]; source: AssetRef; referenceRevision: number }
+const answerMarker = /(?:^|[\r\n])\s*(?:参考答案|正确答案|正确选项|答案|解答|解析|分析|reasoning|analysis|explanation|answer)\s*[:：]|["'](?:answer|reasoning|analysis|explanation|correctOption|correctAnswer|referenceAnswer|gradingResult)["']\s*:/i
+
+function publicItem(item: Item): Item {
+  const blocks = Array.isArray(item.blocks) ? item.blocks : []
+  const unsafe = blocks.some(block => !block || !['text', 'latex', 'image'].includes(block.kind) ||
+    typeof block.value !== 'string' ||
+    (block.kind === 'image' ? !/^[A-Za-z0-9_-]{1,128}$/.test(block.value) :
+      /^[\s]*[\[{]/.test(block.value) || answerMarker.test(block.value)))
+  return {
+    id: item.id,
+    blocks: unsafe ? [{ kind: 'text', value: '此题内容需人工校对后才能用于练习。' }] :
+      blocks.map(({ kind, value }) => ({ kind, value })),
+    source: { kind: item.source.kind, id: item.source.id, revision: item.source.revision },
+    referenceRevision: item.referenceRevision,
+  }
+}
+
+function publicSet(set: PracticeSet) {
+  return { id: set.id, title: set.title, revision: set.revision, items: set.items.map(publicItem) }
+}
+
+function publicAttempt(attempt: Attempt) {
+  return {
+    id: attempt.id, setId: attempt.setId, setRevision: attempt.setRevision, revision: attempt.revision,
+    status: attempt.status, items: attempt.items.map(publicItem),
+    answers: attempt.answers.map(({ itemId, text, attachmentIds }) => ({ itemId, text, attachmentIds })),
+    ...(attempt.status === 'SUBMITTED' && attempt.autoGrades ? { autoGrades: attempt.autoGrades } : {}),
+  }
+}
 type PracticeSet = { id: string; revision: number; title: string; items: Item[]; deletedAt?: string }
 type Answer = { itemId: string; text: string; attachmentIds: string[] }
 type Attempt = {
@@ -101,7 +130,7 @@ type GradingState = {
 }
 type ExportJob = {
   id: string; status: 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED'
-  layout: string; pageFormat: string; revision?: number; source?: ExportSource
+  layout: string; pageFormat: string; revision?: number; source?: ExportSource; answerPolicy?: 1
 }
 type ExportSource =
   | { kind: 'authority'; scope: { subjectId: string; catalogVersion: string; nodeIds: string[]; limit: number } }
@@ -280,12 +309,36 @@ export function createPracticeHandler({
       fingerprint = JSON.stringify([op, id, canonical(input)])
     }
     try {
+      const visibleReply = (reply: Reply): Reply => {
+        if (reply[0] >= 300 || Buffer.isBuffer(reply[1])) return reply
+        const { data } = reply[1] as { data: unknown }
+        switch (op) {
+          case 'listPracticeSets':
+            return success(reply[0], { items: (data as { items: PracticeSet[] }).items.map(publicSet) })
+          case 'composePracticeSet':
+          case 'composePracticeSetFromMaterial':
+          case 'getPracticeSet':
+          case 'revisePracticeSet':
+          case 'addPracticeSetItems':
+            return success(reply[0], publicSet(data as PracticeSet))
+          case 'deletePracticeSet':
+            return success(reply[0], { ...publicSet(data as PracticeSet), deletedAt: (data as PracticeSet).deletedAt })
+          case 'startPracticeAttempt':
+          case 'getPracticeAttempt':
+          case 'savePracticeAnswers':
+          case 'submitPracticeAttempt':
+            return success(reply[0], publicAttempt(data as Attempt))
+          default:
+            return reply
+        }
+      }
       let createdExport = false
       const response = transaction((): Reply => {
-        const existing = key ? operations.get(key) as { fingerprint?: string; reply?: Reply } | undefined : undefined
-        if (existing) {
-          return existing.fingerprint === fingerprint ? existing.reply as Reply : failure(409, 'IDEMPOTENCY_CONFLICT')
-        }
+        const existing = key ? operations.get(key) as { fingerprint?: string; reply?: Reply; answerPolicy?: 1 } | undefined : undefined
+        if (existing && existing.fingerprint !== fingerprint) return failure(409, 'IDEMPOTENCY_CONFLICT')
+        if (existing && existing.answerPolicy !== 1 &&
+          ['previewA4Export', 'requestA4Export', 'retryA4Export'].includes(op)) return failure(409, 'INVALID_STATE')
+        if (existing?.reply) return visibleReply(existing.reply)
         const set = getSet(owner, id, requestedRevision ?? setHeads.get(scope(owner, id)) as number)
         const attempt = attempts.get(scope(owner, id)) as Attempt | undefined
         const exportJob = exports.get(scope(owner, id)) as ExportJob | undefined
@@ -409,7 +462,7 @@ export function createPracticeHandler({
             if (source.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
             const created: Attempt = {
               id: randomUUID(), setId: input.setId as string, setRevision: input.setRevision as number,
-              revision: 1, status: 'IN_PROGRESS', items: structuredClone(source.items), answers: [],
+              revision: 1, status: 'IN_PROGRESS', items: source.items.map(publicItem), answers: [],
             }
             attempts.set(scope(owner, created.id), created)
             for (const item of created.items) {
@@ -516,6 +569,11 @@ export function createPracticeHandler({
           }
           case 'getAttemptHistory': {
             if (!attempt) { reply = missing(); break }
+            if (attempt.status !== 'SUBMITTED') {
+              reply = success(200, { attempt: publicAttempt(attempt), grades: [], references: [],
+                autoGrades: [], gradingStates: [] })
+              break
+            }
             const history = <T,>(store: Store): T[] => attempt.items.flatMap(item =>
               (store.get(scope(owner, id + ':' + item.id)) as T[] | undefined) ?? [])
             const autoGrades = attempt.autoGrades ?? []
@@ -540,7 +598,7 @@ export function createPracticeHandler({
               }
             })
             reply = success(200, {
-              attempt,
+              attempt: publicAttempt(attempt),
               grades: history<Grade>(grades).map(grade => ({ ...grade, gradingMode: grade.gradingMode ?? 'MANUAL' as const })),
               references: history<Reference>(references), autoGrades, gradingStates,
             })
@@ -580,7 +638,7 @@ export function createPracticeHandler({
               ? { kind: 'question-set', setId: source.id, setRevision: source.revision,
                   ...(submission ? { attemptId: submission.id } : {}) }
               : { kind: 'authority', scope: input.scope as Extract<ExportSource, { kind: 'authority' }>['scope'] }
-            const items = source ? source.items : select(owner, input.scope as PracticeInput)
+            const items = (submission ? submission.items : source ? source.items : select(owner, input.scope as PracticeInput))?.map(publicItem)
             if (!items) { reply = failure(503, 'ASSET_RULES_UNAVAILABLE'); break }
             if (!items.length) { reply = failure(409, 'NO_ELIGIBLE_QUESTIONS'); break }
             const exportReferences = submission && (input.sections ?? []).includes('answer') ? items.flatMap(item => {
@@ -593,7 +651,7 @@ export function createPracticeHandler({
             }
             const created: ExportJob = {
               id: randomUUID(), status: 'QUEUED', layout: input.layout as string, pageFormat: 'A4_PORTRAIT',
-              source: exportSource,
+              source: exportSource, answerPolicy: 1,
             }
             exportInputs.set(scope(owner, created.id), { ...input, items, references: exportReferences })
             exports.set(scope(owner, created.id), created)
@@ -602,10 +660,10 @@ export function createPracticeHandler({
             break
           }
           case 'getA4Export':
-            reply = exportJob ? success(200, exportJob) : missing()
+            reply = exportJob?.answerPolicy === 1 ? success(200, exportJob) : missing()
             break
           case 'retryA4Export': {
-            if (!exportJob) { reply = missing(); break }
+            if (exportJob?.answerPolicy !== 1) { reply = missing(); break }
             if (exportJob.status !== 'FAILED') { reply = failure(409, 'INVALID_STATE'); break }
             if ((exportJob.revision ?? 1) !== input.expectedRevision) {
               reply = failure(409, 'REVISION_CONFLICT')
@@ -617,7 +675,7 @@ export function createPracticeHandler({
             break
           }
           case 'downloadA4Export': {
-            if (!exportJob) { reply = missing(); break }
+            if (exportJob?.answerPolicy !== 1) { reply = missing(); break }
             const pdf = exportJob.status === 'READY' ? download?.(owner, id) : undefined
             reply = pdf ? [200, pdf] : failure(503, 'EXPORT_UNAVAILABLE')
             break
@@ -625,7 +683,8 @@ export function createPracticeHandler({
           default:
             reply = missing()
         }
-        if (key && reply[0] < 300) operations.set(key, { fingerprint, reply })
+        reply = visibleReply(reply)
+        if (key && reply[0] < 300) operations.set(key, { fingerprint, reply, answerPolicy: 1 })
         return reply
       })
       if (createdExport) afterCreateExport?.()
