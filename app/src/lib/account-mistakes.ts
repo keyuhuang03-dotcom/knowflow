@@ -285,6 +285,8 @@ export async function listHistoryOwned(_req: Request, userId: string, { params }
     revision: number; event: string; snapshot: string; createdAt: Date;
   }>>`SELECT revision,event,snapshot,createdAt FROM AccountMistakeHistory
     WHERE userId=${userId} AND mistakeId=${id} ORDER BY revision ASC`;
+  // Re-evaluate W5 protection after the awaited history read.
+  if (collectActivePracticeProtection(userId).mistakeIds.has(id)) return practiceProtectedResponse();
   if (!rows.length) return notFound();
   return Response.json({
     mistakeId: id,

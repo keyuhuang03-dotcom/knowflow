@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { getKnowledgeRuntime } from "./w4/runtime";
 import { readBounded } from "./request-guard";
-import { getActivePracticeProtection } from "./w5/practice-access";
+import { collectActivePracticeProtection, getActivePracticeProtection } from "./w5/practice-access";
 
 // V1.1 engineering candidate. These rows live in the W3 Prisma database only;
 // W4's SQLite graph/home reads them through a read-only projection.
@@ -407,6 +407,9 @@ async function getAsset(userId: string, kind: Kind, id: string) {
   }
   const links = kind === "mistake" ? await mistakeLinks(prisma, id)
     : kind === "note" ? await noteLinks(prisma, id) : [String((value as Row & { nodeId: string }).nodeId)];
+  if (kind === "mistake" && collectActivePracticeProtection(userId).mistakeIds.has(id)) {
+    fail(409, "PRACTICE_RESOURCE_PROTECTED", "Practice is in progress");
+  }
   return Response.json({ data: publicAsset(kind, value, links, kind === "note" ? await noteAttachments(prisma, id, userId) : []) });
 }
 
@@ -426,6 +429,9 @@ async function getHistory(userId: string, kind: Kind, id: string) {
   } else {
     rows = await prisma.$queryRaw<H[]>`SELECT revision,event,createdAt,snapshot FROM AccountUnderstandingHistory
       WHERE userId=${userId} AND understandingId=${id} ORDER BY revision`;
+  }
+  if (kind === "mistake" && collectActivePracticeProtection(userId).mistakeIds.has(id)) {
+    fail(409, "PRACTICE_RESOURCE_PROTECTED", "Practice is in progress");
   }
   if (!rows.length) fail(404, "RESOURCE_NOT_FOUND", "personal asset history not found for this account");
   return Response.json({ data: { assetId: id, kind, history: rows.map((row) => ({
