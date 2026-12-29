@@ -77,7 +77,9 @@ async function handleOwned(request: Request, userId: string, context: Context, d
       : failure(409, "INVALID_JOB_STATE");
   }
   if (request.method === "POST" && action === "confirmed-mistakes") {
-    if (process.env.W3_AI_MODE !== "live-deepseek" || process.env.W3_AI_MISTAKE_BATCH_CANDIDATE !== "true") return missing();
+    const mode = process.env.W3_AI_MODE;
+    if ((mode !== "live-deepseek" && mode !== "archive-replay") ||
+        process.env.W3_AI_MISTAKE_BATCH_CANDIDATE !== "true") return missing();
     const input = await body(request);
     const key = request.headers.get("idempotency-key");
     if (!key || !validMistakeBatch(key, input)) return invalid();
@@ -86,7 +88,7 @@ async function handleOwned(request: Request, userId: string, context: Context, d
       // Serialize with W5 attempt writes while evaluating source protection.
       const result = getMaterialRuntime().storage.transaction(() =>
         saveMistakeBatch(db, main, process.env.W4_KNOWLEDGE_DB_PATH, userId, id, key, input,
-          collectActivePracticeProtection(userId)));
+          collectActivePracticeProtection(userId), mode));
       return result.error ? failure(result.status, result.error) : success(result.data, result.status);
     } catch {
       return failure(503, "SERVICE_UNAVAILABLE");
