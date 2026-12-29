@@ -1,7 +1,29 @@
-import {readFileSync} from 'node:fs';
+const schema = `
+CREATE TABLE IF NOT EXISTS AiLiveCacheUsage (
+  spendId TEXT PRIMARY KEY REFERENCES AiLiveSpend(id) ON DELETE RESTRICT,
+  cacheHit INTEGER CHECK(cacheHit >= 0),
+  cacheMiss INTEGER CHECK(cacheMiss >= 0)
+) STRICT;
+CREATE TABLE IF NOT EXISTS AiLiveReconciliation (
+  spendId TEXT PRIMARY KEY REFERENCES AiLiveSpend(id) ON DELETE RESTRICT,
+  receiptId TEXT NOT NULL UNIQUE,
+  currency TEXT NOT NULL CHECK(currency='CNY'),
+  billedMicros INTEGER NOT NULL CHECK(billedMicros >= 0),
+  releasedMicros INTEGER NOT NULL CHECK(releasedMicros >= 0)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS AiLiveSpend_no_delete BEFORE DELETE ON AiLiveSpend
+BEGIN SELECT RAISE(ABORT,'LIVE_AI_CONSUMPTION_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS AiLiveSpend_binding_immutable
+BEFORE UPDATE OF authorizationId, owner, job, attempt, reservedMicros ON AiLiveSpend
+BEGIN SELECT RAISE(ABORT,'LIVE_AI_CONSUMPTION_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS AiLiveReconciliation_no_delete BEFORE DELETE ON AiLiveReconciliation
+BEGIN SELECT RAISE(ABORT,'LIVE_AI_RECONCILIATION_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS AiLiveReconciliation_no_update BEFORE UPDATE ON AiLiveReconciliation
+BEGIN SELECT RAISE(ABORT,'LIVE_AI_RECONCILIATION_IMMUTABLE'); END;
+`;
 
 export function ensureLedgerExtension(db) {
-  db.exec(readFileSync(new URL('./ledger-extension.sql',import.meta.url),'utf8'));
+  db.exec(schema);
 }
 
 export function recordCacheUsage(db, spendId, usage) {
