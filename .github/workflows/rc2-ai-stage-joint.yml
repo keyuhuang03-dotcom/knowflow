@@ -1,0 +1,37 @@
+name: RC2 AI asset and ledger joint checks
+on:
+  push:
+    branches: [codex/rc2-ai-stage-joint-ci]
+permissions:
+  contents: read
+jobs:
+  joint:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: app
+    env:
+      DEEPSEEK_API_KEY: ""
+      MISTAKE_AI_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify combined candidate source
+        working-directory: .
+        run: |
+          a="$(git rev-parse HEAD^)"
+          test "$(git rev-parse HEAD^^)" = d432644027abb7dcb2df5e2c69cfdcf87a661db2
+          test "$(git rev-parse "${a}^{tree}")" = b3c559bb0dc642e7df73d3038eda23e3f65966de
+          test "$(git diff HEAD^ HEAD -- app contracts | git patch-id --stable | cut -d' ' -f1)" = 0925fc0d4fa929170fc28b38b53282afc3fe9585
+          git diff --exit-code "$a" HEAD -- app/src/app app/src/lib/w3-ai/mistake-batch.mjs app/src/lib/w3-ai/mistake-batch-candidate.sql app/tests/ai-mistake-batch-candidate.test.mjs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: node --test tests/ai-mistake-batch-candidate.test.mjs tests/ai-ledger-candidate.test.mjs
+      - run: npx tsx --test tests/w3-ai-live.test.ts tests/w3-ai-live-diagnostics.test.ts
+      - run: npm run typecheck
