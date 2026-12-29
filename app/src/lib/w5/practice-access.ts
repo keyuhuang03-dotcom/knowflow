@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url"
+import { readBatchProtection } from "../w3-ai/mistake-batch.mjs"
 import { prisma } from "../prisma"
 import { getMaterialRuntime } from "./material-runtime"
 import { approvedReview, type QuestionReview } from "./practice-review"
@@ -65,6 +67,9 @@ export function collectActivePracticeProtection(owner: string): ActivePracticePr
       "SELECT DISTINCT source_job_id AS job_id FROM w5_formal_set_version WHERE owner_id = ? AND set_id = ?",
     ).all?.(owner, setId) ?? []) as { job_id?: unknown }[]
     for (const row of rows) if (typeof row.job_id === "string" && row.job_id) result.materialJobIds.add(row.job_id)
+  }
+  if (process.env.W3_AI_MISTAKE_BATCH_CANDIDATE === 'true') {
+    return readBatchProtection(fileURLToPath(new URL(process.env.DATABASE_URL ?? '')), owner, result)
   }
   return result
 }
