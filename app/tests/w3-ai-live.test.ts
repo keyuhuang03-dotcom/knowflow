@@ -146,7 +146,7 @@ test("live DeepSeek: timeout/errors are never retried or refunded; crash recover
     let upstreamCalls = 0;
     const second = createJob(db, "owner", "rate-limited", "attachment-2", digest)!;
     assert.equal(await runLiveOne(db, { readAttachment, transport: async () => { upstreamCalls++; return new Response("busy", { status: 429 }); },
-      apiKey: "offline-only", authorize: row => ticket(row.id) }), true);
+      apiKey: "offline-only", authorize: row => ticket(row.id, { authorizationId: "rate-limit-ticket" }) }), true);
     assert.equal(jobView(db, "owner", second.id)!.failure, "AI_RATE_LIMIT");
     assert.equal(upstreamCalls, 1); assert.equal(budgetView(db)!.spentMicros, 800);
     assert.equal(spendView(db, "owner", second.id)[0].state, "UNRECONCILED");
@@ -189,5 +189,64 @@ test("live DeepSeek: gateway selects the opt-in live store only in live mode", a
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
     Object.assign(process.env, previous);
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("authorization is consumed across owners, concurrent workers and reopening", async () => {
+  const f = fixture();
+  try {
+    const second = openCandidateDatabase(join(f.root, "w3-ai-replay.sqlite"));
+    let calls = 0;
+    const opts = {readAttachment, apiKey:"offline-only",
+      transport: async () => { calls++; throw Error("unknown delivery"); },
+      authorize: (row: {id:string}) => ticket(row.id)};
+    try {
+      createJob(f.db,"a","a1","photo1",digest);
+      createJob(f.db,"b","b1","photo2",digest);
+      await Promise.all([runLiveOne(f.db,opts),runLiveOne(second,opts)]);
+      assert.equal(calls,1);
+      assert.equal(budgetView(f.db)!.spentMicros,400);
+    } finally {second.close();}
+    const reopened = openCandidateDatabase(join(f.root,"w3-ai-replay.sqlite"));
+    try {
+      createJob(reopened,"b","b2","photo2",digest);
+      await runLiveOne(reopened,opts);
+      assert.equal(calls,1);
+      createJob(reopened,"b","b3","photo2",digest);
+      await runLiveOne(reopened,{...opts,authorize:row=>ticket(row.id,{authorizationId:"fresh-ticket"})});
+      assert.equal(calls,2);
+    } finally {reopened.close();}
+  } finally {f.close();}
+});
+
+test("multitask policy binds the output cap and requires all three ordered questions", async () => {
+  for (const {output,count,reason,invalidJson,pass} of [
+    {output:800,count:3,reason:"tool_calls",pass:true},
+    {output:1025,count:3,reason:"tool_calls",pass:false},
+    {output:512,count:2,reason:"tool_calls",pass:false},
+    {output:1024,count:3,reason:"length",pass:false},
+    {output:800,count:3,reason:"tool_calls",invalidJson:true,pass:false},
+  ]) {
+    const f=fixture();
+    try{
+      const j=createJob(f.db,"owner","multi","photo",digest)!;
+      let calls=0;
+      await runLiveOne(f.db,{readAttachment,apiKey:"offline-only",
+        authorize:row=>ticket(row.id,{taskType:"THREE_QUESTION_EXTRACTION"}),
+        transport:async (_url,init)=>{
+          calls++;
+          assert.equal(JSON.parse(init.body as string).max_tokens,1024);
+          const reply=structuredClone(raw);
+          reply.usage={prompt_tokens:120,completion_tokens:output,total_tokens:120+output};
+          reply.choices[0].finish_reason=reason;
+          reply.choices[0].message.tool_calls[0].function.arguments=invalidJson?"{":JSON.stringify({
+            uncertainty:"",questions:Array.from({length:count},(_,i)=>({id:i+1,
+              units:[{prompt:"Solve",latex:"x=1",answer:"1",reasoning:"Given"}]}))});
+          return Response.json(reply);
+        }});
+      assert.equal(calls,1);
+      assert.equal(jobView(f.db,"owner",j.id)!.status,pass?"READY":"FAILED");
+      if (!pass) assert.equal(spendView(f.db,"owner",j.id)[0].state,"UNRECONCILED");
+    } finally {f.close();}
   }
 });
