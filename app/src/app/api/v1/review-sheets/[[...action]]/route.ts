@@ -54,6 +54,10 @@ async function owned(request: Request, userId: string, context: RouteContext) {
       throw new ReviewSheetFailure(409, "REVIEW_SHEET_STALE", "复习单来源已变化，请重新预览后再生成");
     }
     const pdf = await generateReviewSheetPdf(preview);
+    const current = await readReviewSheet(userId, selection);
+    if (current.sourceDigest !== preview.sourceDigest) {
+      throw new ReviewSheetFailure(409, "REVIEW_SHEET_STALE", "复习单来源已变化，请重新预览后再生成");
+    }
     const name = `${preview.title.replace(/[\r\n"]/g, " ").slice(0, 180)}.pdf`;
     return new Response(new Uint8Array(pdf), {
       status: 200,

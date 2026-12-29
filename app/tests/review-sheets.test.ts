@@ -51,6 +51,22 @@ const failure = (code: string, status: number) => (error: unknown) => {
   return true;
 };
 
+test("structured mistakes render ordered prompts and formulas without raw answers or private metadata", () => {
+  const fixture = source();
+  fixture.mistakes[0].content = JSON.stringify({
+    units: [
+      { prompt: "第一小题", latex: "x^2", answer: "PRIVATE_UNIT_ANSWER" },
+      { prompt: "第二小题", latex: "\\frac{1}{x}", reasoning: "PRIVATE_REASONING" },
+    ],
+    originalAttachmentId: "PRIVATE_ATTACHMENT",
+  });
+  const preview = compileReviewSheet(fixture, selection({ contentTypes: ["MISTAKES"] }));
+  const html = renderReviewSheetHtml(preview);
+  assert.match(html, /第一小题[\s\S]*第二小题/);
+  assert.match(html, /katex/);
+  assert.doesNotMatch(JSON.stringify(preview) + html, /PRIVATE_/);
+});
+
 test("review sheet request is strict, normalized and rejects owner, unknown and malformed fields", () => {
   const parsed = selection();
   assert.equal(parsed.title, "期末 复习单");

@@ -1,3 +1,4 @@
+import { projectMistakeStem } from "./mistake-stem";
 import { createHash } from "node:crypto";
 
 export const REVIEW_SHEET_MAX_TITLE = 180;
@@ -343,10 +344,12 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
       for (const mistake of linked) {
         if (placedMistakes.has(mistake.id)) continue;
         placedMistakes.add(mistake.id);
+        const stem = projectMistakeStem(mistake.content);
+        if (!stem) throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID", "该错题缺少可安全导出的结构化题干");
         const number = ++questionNumber;
         const block: ReviewSheetBlock = {
           id: `mistake:${mistake.id}`, type: "MISTAKE", nodeId: node.id, assetId: mistake.id,
-          revision: mistake.revision, title: mistake.title, body: mistake.content, linkedNodeIds: mistake.linkedNodeIds,
+          revision: mistake.revision, title: mistake.title, body: stem, linkedNodeIds: mistake.linkedNodeIds,
           questionNumber: number,
         };
         if (types.has("MISTAKE_REASONS")) {

@@ -1,3 +1,5 @@
+import { approvedReview, type QuestionReview } from "@/lib/w5/practice-review";
+import { getMaterialRuntime } from "@/lib/w5/material-runtime";
 import os from "node:os";
 import { prisma } from "@/lib/prisma";
 import { getKnowledgeRuntime } from "@/lib/w4/runtime";
@@ -5,29 +7,16 @@ import { defaultBrowser } from "@/lib/w5/practice-runtime";
 import { renderHtmlPdf } from "@/lib/w5/pdf-renderer.mjs";
 import {
   compileReviewSheet, ReviewSheetFailure, type ReviewCatalogNode, type ReviewMistakeSource,
-  type ReviewNoteSource, type ReviewSheetAnswer, type ReviewSheetPreview, type ReviewSheetSelection,
+  type ReviewNoteSource, type ReviewSheetPreview, type ReviewSheetSelection,
   type ReviewSheetSource, type ReviewUnderstandingSource,
 } from "./core";
 import { renderReviewSheetHtml } from "./html";
-import { getActivePracticeProtection } from "@/lib/w5/practice-access";
+import { collectActivePracticeProtection } from "@/lib/w5/practice-access";
 
 type Row = Record<string, unknown>;
 const unavailable = (message = "当前权威知识库或个人资产来源暂不可用") =>
   new ReviewSheetFailure(503, "REVIEW_SHEET_SOURCE_UNAVAILABLE", message);
 const iso = (value: Date | string) => value instanceof Date ? value.toISOString() : new Date(value).toISOString();
-
-function answerFromHistory(snapshot: string): ReviewSheetAnswer | undefined {
-  let parsed: unknown;
-  try { parsed = JSON.parse(snapshot); } catch { return undefined; }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-  const record = parsed as Record<string, unknown>;
-  const raw = record.originalAnswer;
-  const originalAnswer = raw && typeof raw === "object" && !Array.isArray(raw) &&
-    typeof (raw as Record<string, unknown>).text === "string" ? String((raw as Record<string, unknown>).text) : "";
-  const explanation = typeof record.judgmentRationale === "string" ? record.judgmentRationale : "";
-  if (!originalAnswer.trim() && !explanation.trim()) return undefined;
-  return { originalAnswer, explanation };
-}
 
 /**
  * Reads the current PUBLISHED W4 snapshot (SELECT only) and canonical W3 Prisma assets.
@@ -96,35 +85,42 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
       .filter((row) => typeof row.body === "string" && row.body.trim()).map((row) => ({
         id: row.id, revision: row.revision, nodeId: row.nodeId, body: row.body, createdAt: iso(row.createdAt),
       }));
-    const protection = await getActivePracticeProtection(owner);
+    const protection = collectActivePracticeProtection(owner);
     const visibleMistakeRows = mistakeRows.filter((row) => !protection.mistakeIds.has(row.id));
     const mistakes: ReviewMistakeSource[] = visibleMistakeRows.map((row) => ({
       id: row.id, revision: row.revision, title: row.title, content: row.content,
       userNote: row.userNote, createdAt: iso(row.createdAt),
       linkedNodeIds: row.nodeLinks.map((link) => link.nodeId),
     }));
-    // Only the immutable revision-1 W5 return receipt has signed answer/explanation semantics.
-    // If the current mistake was later edited, its current title/content still wins; the old
-    // receipt is never rewritten or silently substituted for current content.
-    const history = await prisma.accountMistakeHistory.findMany({
+    const row = getMaterialRuntime().storage.db.prepare(
+      "SELECT payload FROM practice_document WHERE collection='setHeads' AND owner_id=? AND item_key='question-reviews'"
+    ).get(owner) as {payload: string} | undefined;
+    const reviews: QuestionReview[] = row ? JSON.parse(row.payload) : [];
+    const aiOrigins = await prisma.accountMistakeHistory.findMany({
       where: {
-        userId: owner, revision: 1, event: "w5-mistake-return",
-        mistakeId: { in: visibleMistakeRows.map((row) => row.id) },
+        userId: owner,
+        revision: 1,
+        event: "ai-batch-confirmed",
+        mistakeId: { in: mistakes.map(({ id }) => id) },
       },
-      select: { mistakeId: true, snapshot: true },
+      select: { mistakeId: true },
     });
-    const answers = new Map<string, ReviewSheetAnswer>();
-    for (const row of history) {
-      const answer = answerFromHistory(row.snapshot);
-      if (answer) answers.set(row.mistakeId, answer);
-    }
+    const aiMistakeIds = new Set(aiOrigins.map(({ mistakeId }) => mistakeId));
     for (const mistake of mistakes) {
-      const answer = answers.get(mistake.id);
-      if (answer) mistake.answer = answer;
+      // Legacy AI batch bodies flattened the stem, answer and reasoning into the same text.
+      // Only explicitly structured edits can be projected without guessing their boundaries.
+      if (aiMistakeIds.has(mistake.id) && !mistake.content.trimStart().startsWith("{")) {
+        mistake.content = "";
+      }
+      const approval = approvedReview(reviews, {kind:"mistake",id:mistake.id,revision:mistake.revision});
+      if (approval?.referenceText?.trim()) {
+        mistake.answer = { originalAnswer: approval.referenceText, explanation: "" };
+      }
     }
+    const finalProtection = collectActivePracticeProtection(owner);
     return {
       subjectId: canonicalW3SubjectId, catalogVersionId: String(system.currentVersionId),
-      catalogVersion: Number(system.catalogVersion), nodes: catalogNodes, notes, understandings, mistakes,
+      catalogVersion: Number(system.catalogVersion), nodes: catalogNodes, notes, understandings, mistakes: mistakes.filter((row) => !finalProtection.mistakeIds.has(row.id)),
     };
   } catch (error) {
     if (error instanceof ReviewSheetFailure) throw error;
@@ -134,8 +130,16 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
 
 export async function readReviewSheet(owner: string, selection: ReviewSheetSelection): Promise<ReviewSheetPreview> {
   const source = await loadReviewSheetSource(owner, selection.subjectId);
+  if (selection.contentTypes.includes("NOTES") && selection.assets.noteIds.length) {
+    const illustrated = await prisma.accountNoteAttachment.count({
+      where: {userId:owner,noteId:{in:selection.assets.noteIds}}
+    });
+    if (illustrated) throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID",
+      "当前复习单无法导出图片笔记，请移除所选图片笔记后重试");
+  }
   // compileReviewSheet validates node IDs against this exact current PUBLISHED snapshot.
-  return compileReviewSheet(source, selection);
+  const protection = collectActivePracticeProtection(owner);
+  return compileReviewSheet({ ...source, mistakes: source.mistakes.filter(({ id }) => !protection.mistakeIds.has(id)) }, selection);
 }
 
 /** Renders the exact preview just read for this request; it never reuses stored content. */
