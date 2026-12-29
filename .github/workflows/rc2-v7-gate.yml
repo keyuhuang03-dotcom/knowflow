@@ -1,0 +1,40 @@
+name: RC2 v7 fixed security gate
+on:
+  push:
+    branches: [codex/rc2-v7-gate-ci]
+permissions:
+  contents: read
+jobs:
+  rc2:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - sha: 48f71c8b64ca9b0bf244469c0b954c0cde4d36b5
+            tree: 95768f71bad2b0ded2ab45a373a6e01a64e958f1
+          - sha: 0c115a98bc1ec1e274b0a507609267dfc126fa75
+            tree: 2323c87ba35082d00f80579fb2debaaeb5cabf90
+    defaults:
+      run:
+        working-directory: app
+    env:
+      DEEPSEEK_API_KEY: ""
+      MISTAKE_AI_API_KEY: ""
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Verify fixed candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+          test "$(git rev-parse HEAD^{tree})" = "${{ matrix.tree }}"
+          echo "DATABASE_URL=file:$RUNNER_TEMP/rc2-v7-ci.sqlite" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: node --test tests/ai-mistake-batch-candidate.test.mjs tests/ai-ledger-candidate.test.mjs
+      - run: npm run typecheck
+      - run: npm run build -- --webpack
