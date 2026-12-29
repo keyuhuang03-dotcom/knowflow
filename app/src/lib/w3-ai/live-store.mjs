@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS "AiLiveSpend" (
   "settledAt" INTEGER,
   FOREIGN KEY ("owner", "job") REFERENCES "AiLiveJob"("owner", "id") ON DELETE RESTRICT ON UPDATE RESTRICT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS "AiLiveSpend_authorization_once" ON "AiLiveSpend"("authorizationId");
 CREATE INDEX IF NOT EXISTS "AiLiveSpend_owner_job_idx" ON "AiLiveSpend"("owner", "job");
 CREATE TABLE IF NOT EXISTS "AiLiveVersion" (
   "owner" TEXT NOT NULL,
@@ -279,7 +280,7 @@ export async function runLiveOne(db, { readAttachment, transport, apiKey, author
   let failure = 'AI_FAILED';
   let diagnostic = null;
   const permit = { owner: row.owner, jobId: row.id, digest: row.digest, model: 'deepseek-flash',
-    expiresAt: ticket.expiresAt, authorizationId: ticket.authorizationId, callCapMicros: ticket.callCapMicros };
+    expiresAt: ticket.expiresAt, authorizationId: ticket.authorizationId, callCapMicros: ticket.callCapMicros, taskType: ticket.taskType };
   try {
     if (!identifier(ticket.authorizationId)) throw Error('AI_NOT_AUTHORIZED');
     assertMicros(ticket.callCapMicros, 'CALL_CAP_MICROS');
@@ -296,6 +297,8 @@ export async function runLiveOne(db, { readAttachment, transport, apiKey, author
           const owner = db.prepare(`SELECT id FROM "AiLiveJob" WHERE owner=? AND id=? AND status='RUNNING' AND lease=? AND leaseUntil>?`)
             .get(row.owner, row.id, lease, now());
           if (!budget || !owner || budget.spentMicros + received.callCapMicros > budget.limitMicros) return false;
+          const consumed = db.prepare("SELECT 1 FROM AiLiveSpend WHERE authorizationId=?").get(received.authorizationId);
+          if (consumed) return false;
           reservation = randomUUID();
           db.prepare(`INSERT INTO "AiLiveSpend"
             (id,owner,job,attempt,authorizationId,state,reservedMicros,provider,model,createdAt)

@@ -16,12 +16,15 @@ function config() {
   const callCapMicros = Number(process.env.W3_AI_LIVE_CALL_CAP_MICROS);
   const budgetMicros = Number(process.env.W3_AI_LIVE_BUDGET_MICROS);
   const timeoutMs = Number(process.env.W3_AI_LIVE_TIMEOUT_MS ?? '15000');
+  const taskType = process.env.W3_AI_LIVE_TASK_TYPE || undefined;
+  if (taskType !== undefined && taskType !== "THREE_QUESTION_EXTRACTION") throw Error("LIVE_AI_CONFIG_INVALID");
+  if (taskType && (!once || callCapMicros < 2105344)) throw Error("LIVE_AI_CONFIG_INVALID");
   const apiKey = process.env.DEEPSEEK_API_KEY;
   if (!identifier(authorizationId) || !identifier(jobId) || !Number.isInteger(expiresAt) ||
       !Number.isSafeInteger(callCapMicros) || callCapMicros <= 0 || !Number.isSafeInteger(budgetMicros) ||
       budgetMicros < callCapMicros || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 20000 ||
       typeof apiKey !== 'string' || !apiKey.trim()) throw Error('LIVE_AI_CONFIG_INVALID');
-  return { authorizationId, jobId, expiresAt, callCapMicros, budgetMicros, timeoutMs, apiKey };
+  return { authorizationId, jobId, expiresAt, callCapMicros, budgetMicros, timeoutMs, apiKey, taskType };
 }
 
 let cfg;
@@ -58,7 +61,7 @@ const authorize = (row) => {
   if (row.id !== cfg.jobId || now >= cfg.expiresAt) return null;
   // Exactly one live ticket can match. It expires and is never persisted in
   // an environment template. Operators must request a new ticket for a retry.
-  return { expiresAt: cfg.expiresAt, authorizationId: cfg.authorizationId, callCapMicros: cfg.callCapMicros };
+  return { expiresAt: cfg.expiresAt, authorizationId: cfg.authorizationId, callCapMicros: cfg.callCapMicros, taskType: cfg.taskType };
 };
 
 const transport = (url, init) => fetch(url, init);

@@ -73,13 +73,13 @@ export function responseDiagnostics(raw, httpStatus = null) {
   };
 }
 
-function usageFailures(raw, expectedModel = model) {
+function usageFailures(raw, expectedModel = model, maxOutputTokens = 512) {
   const failed = [];
   if (raw?.model !== expectedModel) failed.push('model');
   const usage = raw?.usage;
   if (!Number.isSafeInteger(usage?.prompt_tokens) || usage.prompt_tokens < 0) failed.push('usage.prompt_tokens');
   if (!Number.isSafeInteger(usage?.completion_tokens) || usage.completion_tokens < 0 ||
-      usage.completion_tokens > 512) failed.push('usage.completion_tokens');
+      usage.completion_tokens > maxOutputTokens) failed.push('usage.completion_tokens');
   if (!Number.isSafeInteger(usage?.total_tokens) || usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens) {
     failed.push('usage.total_tokens');
   }
@@ -204,7 +204,7 @@ async function boundedJson(response) {
  */
 export async function callDeepSeekStructured({job, bytes, mimeType, apiKey, permit,
   reserve, transport, timeoutMs=15000, expectedModel=model, buildRequest, validate,
-  failureFields, validationStage='candidate-validation'}) {
+  failureFields, maxOutputTokens=512, validationStage='candidate-validation'}) {
   if (!job?.owner || !job?.id || !Buffer.isBuffer(bytes) || !bytes.length || bytes.length>2*1024*1024 ||
       !['image/png','image/jpeg','image/webp'].includes(mimeType) ||
       createHash('sha256').update(bytes).digest('hex') !== job.digest) throw Error('AI_INPUT_INVALID');
@@ -259,7 +259,7 @@ export async function callDeepSeekStructured({job, bytes, mimeType, apiKey, perm
     if (signal.aborted) throw fail('AI_TIMEOUT', { stage: 'timeout' });
     Object.assign(diagnostic, responseDiagnostics(raw, response.status));
     diagnostic.stage = 'validate-usage';
-    diagnostic.failedFields = usageFailures(raw, expectedModel);
+    diagnostic.failedFields = usageFailures(raw, expectedModel, maxOutputTokens);
     if (diagnostic.failedFields.length) throw fail('AI_INVALID_RESPONSE');
     diagnostic.stage = validationStage;
     let candidate = null;
@@ -283,15 +283,20 @@ export async function callDeepSeekStructured({job, bytes, mimeType, apiKey, perm
 // W3 AI-intake adapter: the request, tool and replay validation are unchanged.
 export async function recognizeDeepSeekCandidate({job, bytes, mimeType, apiKey, permit,
   reserve, transport, timeoutMs=15000}) {
+  const multi = permit?.taskType === "THREE_QUESTION_EXTRACTION";
+  if (permit?.taskType !== undefined && !multi) throw Error("AI_NOT_AUTHORIZED");
+  const maxOutputTokens = multi ? 1024 : 512;
   return callDeepSeekStructured({job, bytes, mimeType, apiKey, permit, reserve, transport, timeoutMs,
-    expectedModel: model,
-    buildRequest: () => ({model,stream:false,max_tokens:512,temperature:0,thinking:{type:'disabled'},
+    expectedModel: model, maxOutputTokens,
+    buildRequest: () => ({model,stream:false,max_tokens:maxOutputTokens,temperature:0,thinking:{type:'disabled'},
       messages:[{role:'user',content:[
-        {type:'text',text:'请识别图片中的数学题目并完成解答。保留题干原意，不要补造缺失的文本或图形；不确定之处写入 uncertainty。每题把题干与公式分别放在 prompt、latex，答案放 answer，推导放 reasoning。只调用一次 submit_math_result 工具，返回符合 schema 的严格 JSON。'},
+        {type:'text',text:'请识别图片中的数学题目并完成解答。保留题干原意，不要补造缺失的文本或图形；不确定之处写入 uncertainty。每题把题干与公式分别放在 prompt、latex，答案放 answer，推导放 reasoning。只调用一次 submit_math_result 工具，返回符合 schema 的严格 JSON。' + (multi ? '按顺序返回恰好三道题，ID依次为1、2、3。' : '')},
         {type:'image_url',image_url:{url:'data:'+mimeType+';base64,'+bytes.toString('base64'),detail:'high'}},
       ]}],tools:[tool],tool_choice:{type:'function',function:{name:'submit_math_result'}}}),
     validate: raw => {
       const candidate = parseReplay(raw);
+      if (multi && (candidate.questions.length !== 3 ||
+        candidate.questions.some((q, i) => q.id !== i + 1))) return null;
       return candidate.questions.length ? candidate : null;
     },
     failureFields: replayFailureFields,
