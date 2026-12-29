@@ -21,6 +21,39 @@ export function validMistakeBatch(key,input) {
       item.nodeIds.every(node=>typeof node==='string'&&safeId.test(node)));
 }
 
+export function expandBatchProtection(main, owner, protection) {
+  if (!protection.mistakeIds.size && !protection.attachmentIds.size) return protection;
+  const sourceImages = main.prepare(
+    'SELECT attachmentId FROM AccountMistakeAttachment WHERE userId=? AND mistakeId=?');
+  const mistakes = main.prepare('SELECT content FROM AccountMistake WHERE userId=? AND id=?');
+  const history = main.prepare('SELECT snapshot FROM AccountMistakeHistory WHERE userId=? AND mistakeId=?');
+  const legacyImages = content => {
+    if (typeof content !== 'string') return;
+    for (const match of content.matchAll(/\[原题插图[:：]\s*([\w-]{1,128})\]/gu)) protection.attachmentIds.add(match[1]);
+  };
+  for (const id of protection.mistakeIds) {
+    for (const link of sourceImages.all(owner,id)) protection.attachmentIds.add(link.attachmentId);
+    legacyImages(mistakes.get(owner,id)?.content);
+    for (const row of history.all(owner,id)) {
+      const snapshot=JSON.parse(row.snapshot);
+      legacyImages(snapshot?.content);
+      for (const id of Array.isArray(snapshot?.attachmentIds)?snapshot.attachmentIds:[]) {
+        if(typeof id==='string'&&/^[\w-]{1,128}$/.test(id)) protection.attachmentIds.add(id);
+      }
+    }
+  }
+  const derived=main.prepare('SELECT i.mistakeId FROM AiMistakeBatch b JOIN AiMistakeBatchItem i ON i.owner=b.owner AND i.actionId=b.actionId WHERE b.owner=? AND b.attachmentId=?');
+  for (const image of protection.attachmentIds) {
+    for (const row of derived.all(owner,image)) protection.mistakeIds.add(row.mistakeId);
+  }
+  return protection;
+}
+
+export function readBatchProtection(mainPath,owner,protection) {
+  const main=new DatabaseSync(mainPath,{readOnly:true});
+  try{return expandBatchProtection(main,owner,protection);}
+  finally{main.close();}
+}
 function commitCanonical(main,input,owner,jobId,key,job,review,questions,catalogPath,protectedMistakes) {
   const fingerprint=hash(JSON.stringify([jobId,input.version,input.subjectId,input.catalogVersion,input.items.map(i=>[i.questionId,[...i.nodeIds].sort()])]));
   const prior=main.prepare('SELECT * FROM AiMistakeBatch WHERE owner=? AND actionId=?').get(owner,key);
@@ -92,7 +125,10 @@ export function saveMistakeBatch(ai,mainPath,catalogPath,owner,jobId,key,input,p
     try {
       main.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
       try {
-        const result=commitCanonical(main,input,owner,jobId,key,job,review,questions,catalogPath,protection.mistakeIds);
+        const current=expandBatchProtection(main,owner,protection);
+        const result=current.attachmentIds.has(job.attachment)
+          ? fail(409,'PRACTICE_RESOURCE_PROTECTED')
+          : commitCanonical(main,input,owner,jobId,key,job,review,questions,catalogPath,current.mistakeIds);
         main.exec('COMMIT');return result;
       }catch(error){main.exec('ROLLBACK');throw error;}
     }finally{main.close();}
