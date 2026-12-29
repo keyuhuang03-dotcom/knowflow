@@ -1,0 +1,30 @@
+CREATE TABLE AiMistakeBatch (
+  owner TEXT NOT NULL REFERENCES User(id) ON DELETE RESTRICT,
+  actionId TEXT NOT NULL,
+  jobId TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  reviewVersion INTEGER NOT NULL CHECK(reviewVersion>0),
+  reviewDigest TEXT NOT NULL,
+  attachmentId TEXT NOT NULL,
+  attachmentDigest TEXT NOT NULL,
+  PRIMARY KEY(owner,actionId),
+  UNIQUE(owner,jobId),
+  FOREIGN KEY(owner,attachmentId) REFERENCES Attachment(userId,id) ON DELETE RESTRICT
+) STRICT;
+CREATE TABLE AiMistakeBatchItem (
+  owner TEXT NOT NULL,
+  actionId TEXT NOT NULL,
+  questionId INTEGER NOT NULL CHECK(questionId BETWEEN 1 AND 3),
+  mistakeId TEXT NOT NULL UNIQUE,
+  PRIMARY KEY(owner,actionId,questionId),
+  FOREIGN KEY(owner,actionId) REFERENCES AiMistakeBatch(owner,actionId) ON DELETE RESTRICT,
+  FOREIGN KEY(owner,mistakeId) REFERENCES AccountMistake(userId,id) ON DELETE RESTRICT
+) STRICT;
+CREATE TRIGGER AiMistakeBatch_no_update BEFORE UPDATE ON AiMistakeBatch
+BEGIN SELECT RAISE(ABORT,'AI_MISTAKE_PROVENANCE_IMMUTABLE'); END;
+CREATE TRIGGER AiMistakeBatch_no_delete BEFORE DELETE ON AiMistakeBatch
+BEGIN SELECT RAISE(ABORT,'AI_MISTAKE_PROVENANCE_IMMUTABLE'); END;
+CREATE TRIGGER AiMistakeBatchItem_no_update BEFORE UPDATE ON AiMistakeBatchItem
+BEGIN SELECT RAISE(ABORT,'AI_MISTAKE_PROVENANCE_IMMUTABLE'); END;
+CREATE TRIGGER AiMistakeBatchItem_no_delete BEFORE DELETE ON AiMistakeBatchItem
+BEGIN SELECT RAISE(ABORT,'AI_MISTAKE_PROVENANCE_IMMUTABLE'); END;
