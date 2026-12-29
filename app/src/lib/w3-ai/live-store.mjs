@@ -1,3 +1,4 @@
+import { ensureLedgerExtension, recordCacheUsage } from './ledger-extension.mjs';
 // Opt-in live DeepSeek intake. The archive-replay tables are deliberately not
 // reused: an archived response can never acquire a LIVE_DEEPSEEK provenance.
 import { createHash, randomUUID } from 'node:crypto';
@@ -110,6 +111,7 @@ function assertMicros(value, name) {
 
 export function ensureLiveSchema(db) {
   db.exec(liveSchema);
+  ensureLedgerExtension(db);
 }
 
 export function openLiveAiStore() {
@@ -326,6 +328,7 @@ export async function runLiveOne(db, { readAttachment, transport, apiKey, author
       if (reservation) db.prepare(`UPDATE "AiLiveSpend" SET state='SETTLED',usageInput=?,usageOutput=?,usageTotal=?,
         responseSha256=?,settledAt=? WHERE id=? AND state='RESERVED'`)
         .run(result.usage.input, result.usage.output, result.usage.total, responseSha256, now(), reservation);
+      if (reservation) recordCacheUsage(db, reservation, result.raw.usage);
       insertVersion(db, row.owner, row.id, row.version + 1,
         { questions: result.candidate.questions, uncertainty: result.candidate.uncertainty },
         'LIVE_DEEPSEEK', { provider: 'deepseek', model: 'deepseek-flash', execution: reservation });
