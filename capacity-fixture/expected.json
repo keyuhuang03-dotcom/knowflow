@@ -1,0 +1,35 @@
+[
+  {
+    "id": 1,
+    "units": [
+      {
+        "prompt": "Solve for x",
+        "latex": "2x+3=11",
+        "answer": "x=4",
+        "reasoning": "Subtract 3 to get 2x=8, then divide by 2."
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "units": [
+      {
+        "prompt": "Find all real roots",
+        "latex": "x^2-5x+6=0",
+        "answer": "x=2 or x=3",
+        "reasoning": "Factor as (x-2)(x-3)=0."
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "units": [
+      {
+        "prompt": "Evaluate the limit as x approaches 0",
+        "latex": "\\lim_{x\\to0}\\frac{\\sin x}{x}",
+        "answer": "1",
+        "reasoning": "The standard sine limit equals 1 with x measured in radians."
+      }
+    ]
+  }
+]

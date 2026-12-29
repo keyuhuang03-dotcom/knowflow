@@ -1,0 +1,52 @@
+name: RC2 v7 isolated Linux capacity
+on:
+  push:
+    branches: [codex/rc2-v7-capacity-ci]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    env:
+      DEEPSEEK_API_KEY: ""
+      MISTAKE_AI_API_KEY: ""
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0c115a98bc1ec1e274b0a507609267dfc126fa75
+          path: sealed
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and measure production package
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/v7-capacity"
+          mkdir -p "$base"
+          fixture="$GITHUB_WORKSPACE/capacity-fixture"
+          cd sealed
+          test "$(git rev-parse HEAD)" = 0c115a98bc1ec1e274b0a507609267dfc126fa75
+          test "$(git rev-parse HEAD^{tree})" = 2323c87ba35082d00f80579fb2debaaeb5cabf90
+          cd app
+          node "$fixture/init-synthetic.mjs" "$PWD" "$base/data" "$fixture/three-questions-preview.png" "$fixture/expected.json"
+          export DATABASE_URL="file:$base/data/auth.sqlite"
+          npm ci
+          npm run build -- --webpack
+          tar --exclude='app/.next/cache' --exclude='app/.env' --exclude='app/.env.local' -czf "$base/release.tar.gz" -C .. app
+          mkdir "$base/release"
+          tar -xzf "$base/release.tar.gz" -C "$base/release"
+          cd "$base/release/app"
+          stat -c 'archive_bytes=%s blocks=%b' "$base/release.tar.gz"
+          du -s -B1 "$base/release" "$base/data"
+          PORT=33270 HOSTNAME=127.0.0.1 W3_AI_MODE=archive-replay W3_AI_MISTAKE_BATCH_CANDIDATE=true W3_AI_ISOLATED_STORE="$base/data/archive/w3-ai-replay.sqlite" W2_PRIVATE_ATTACHMENT_ROOT="$base/data/attachments" W3_PDF_PRIVATE_ROOT="$base/data/pdf" W4_KNOWLEDGE_DB_PATH="$base/data/knowledge.sqlite" W5_MATERIAL_DB_PATH="$base/data/material.w5.sqlite" node scripts/start-web.mjs > "$base/web.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:33270/api/health/live
+          du -s -B1 "$base/release" "$base/data" "$base/web.log"
+          grep -E 'VmRSS|VmHWM' "/proc/$pid/status"
