@@ -519,6 +519,19 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     const imageHistory = await assetCall("GET", "notes/" + imageNote.id + "/history", owner);
     assert.deepEqual(imageHistory.json.data.history.map((x: Json) => x.snapshot.attachmentIds), [ids, pageIds]);
     assert.equal(await prisma.attachment.count({ where: { userId: owner.id } }), 6);
+
+    const retainedPath = "understandings/retained?subjectId=" + subject.id + "&nodeId=" + NODE_A;
+    const restore = { subjectId: subject.id, nodeId: NODE_A, expectedRevision: 3 };
+    assert.equal((await assetCall("GET", retainedPath, other)).status, 404);
+    assert.equal((await assetCall("GET", retainedPath, owner)).json.data.revision, 3);
+    assert.equal((await assetCall("POST", "understandings/retained", other, restore)).status, 404);
+    assert.equal((await assetCall("POST", "understandings/retained", owner, { ...restore, expectedRevision: 2 })).status, 409);
+    const restored = await assetCall("POST", "understandings/retained", owner, restore);
+    assert.equal(restored.status, 200, JSON.stringify(restored.json));
+    assert.equal(restored.json.data.id, understanding.id);
+    assert.equal(restored.json.data.revision, 4);
+    assert.equal((await assetCall("GET", `understandings/${understanding.id}/history`, owner)).json.data.history.at(-1).event, "restored");
+    assert.equal((await assetCall("POST", "understandings/retained", owner, restore)).status, 404);
   } finally {
     closeKnowledgeRuntime();
     await prisma.$disconnect();

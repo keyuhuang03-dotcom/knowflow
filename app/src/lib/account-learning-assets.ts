@@ -352,6 +352,29 @@ async function patchUnderstanding(userId: string, id: string, input: Record<stri
   });
 }
 
+async function retainedUnderstanding(userId: string, subjectId: unknown, nodeId: unknown, restore?: Record<string, unknown>) {
+  if (typeof subjectId !== "string" || !safeId.test(subjectId) || typeof nodeId !== "string" || !safeId.test(nodeId)) {
+    fail(400, "INVALID_REQUEST", "subjectId and nodeId are required");
+  }
+  const row = await prisma.$transaction(async (tx) => {
+    const [retained] = await tx.$queryRaw<Row[]> `SELECT * FROM AccountUnderstanding
+      WHERE userId=${userId} AND subjectId=${subjectId} AND nodeId=${nodeId} AND deletedAt IS NOT NULL`;
+    if (!retained) fail(404, "RESOURCE_NOT_FOUND", "retained understanding not found");
+    if (!restore) return retained;
+    const expectedRevision = revisionOf(restore);
+    if (retained.revision !== expectedRevision) conflict("understanding");
+    await assertNodes(tx, subjectId, [nodeId]);
+    const [updated] = await tx.$queryRaw<Row[]> `UPDATE AccountUnderstanding
+      SET deletedAt=NULL, updatedAt=CURRENT_TIMESTAMP, revision=revision+1
+      WHERE id=${retained.id} AND userId=${userId} AND revision=${expectedRevision} AND deletedAt IS NOT NULL
+      RETURNING *`;
+    if (!updated) conflict("understanding");
+    await history(tx, "understanding", updated, [nodeId], "restored");
+    return updated;
+  });
+  return Response.json({ data: publicAsset("understanding", row, [nodeId]) });
+}
+
 async function relinkMistake(userId: string, id: string, input: Record<string, unknown>) {
   const expectedRevision = revisionOf(input);
   const nodeIds = nodeIdsOf(input.nodeIds, true)!;
@@ -469,6 +492,13 @@ export async function handleAccountAssetRequest(request: Request, userId: string
       if (segments.length === 2 && method === "GET") return await getAsset(userId, "note", segments[1]);
     }
     if (segments[0] === "understandings") {
+      if (segments.length === 2 && segments[1] === "retained") {
+        if (method === "GET") return await retainedUnderstanding(userId, url.searchParams.get("subjectId"), url.searchParams.get("nodeId"));
+        if (method === "POST") {
+          const input = await readObject(request);
+          return await retainedUnderstanding(userId, input.subjectId, input.nodeId, input);
+        }
+      }
       if (segments.length === 1 && method === "POST") return await createUnderstanding(userId, await readObject(request));
       if (segments.length === 2 && method === "PATCH") return await patchUnderstanding(userId, segments[1], await readObject(request));
       if (segments.length === 2 && method === "DELETE") return await softDelete(userId, "understanding", segments[1], await readObject(request));
