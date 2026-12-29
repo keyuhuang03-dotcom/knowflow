@@ -54,8 +54,8 @@ export function readBatchProtection(mainPath,owner,protection) {
   try{return expandBatchProtection(main,owner,protection);}
   finally{main.close();}
 }
-function commitCanonical(main,input,owner,jobId,key,job,review,questions,catalogPath,protectedMistakes) {
-  const fingerprint=hash(JSON.stringify([jobId,input.version,input.subjectId,input.catalogVersion,input.items.map(i=>[i.questionId,[...i.nodeIds].sort()])]));
+function commitCanonical(main,input,owner,jobId,key,job,review,questions,catalogPath,protectedMistakes,executionMode) {
+  const fingerprint=hash(JSON.stringify([executionMode,jobId,input.version,input.subjectId,input.catalogVersion,input.items.map(i=>[i.questionId,[...i.nodeIds].sort()])]));
   const prior=main.prepare('SELECT * FROM AiMistakeBatch WHERE owner=? AND actionId=?').get(owner,key);
   if(prior){
     if(prior.fingerprint!==fingerprint) return fail(409,'IDEMPOTENCY_CONFLICT');
@@ -93,7 +93,7 @@ function commitCanonical(main,input,owner,jobId,key,job,review,questions,catalog
     main.prepare('INSERT INTO AccountMistakeConfirmation(userId,actionId,requestHash,mistakeId) VALUES(?,?,?,?)').run(owner,'ai-batch:'+key+':'+item.questionId,fingerprint,mistakeId);
     const snapshot={schemaVersion:1,id:mistakeId,title,content:content[i],source,reviewStatus:'pending',revision:1,
       createdAt:now,updatedAt:now,knowledgeNodeIds:item.nodeIds,attachmentIds:[job.attachment],linksConfirmed:true,
-      aiProvenance:{jobId,reviewVersion:input.version,reviewDigest,questionId:item.questionId,attachmentId:job.attachment,attachmentDigest:job.digest}};
+      aiProvenance:{executionMode, originalOrigin:executionMode === "archive-replay" ? "AI_REPLAY" : "LIVE_DEEPSEEK",jobId,reviewVersion:input.version,reviewDigest,questionId:item.questionId,attachmentId:job.attachment,attachmentDigest:job.digest}};
     main.prepare('INSERT INTO AccountMistakeHistory(id,mistakeId,userId,revision,event,snapshot,createdAt) VALUES(?,?,?,1,?,?,?)')
       .run(randomUUID(),mistakeId,owner,'ai-batch-confirmed',JSON.stringify(snapshot),now);
     main.prepare('INSERT INTO AiMistakeBatchItem VALUES(?,?,?,?)').run(owner,key,item.questionId,mistakeId);
@@ -102,8 +102,11 @@ function commitCanonical(main,input,owner,jobId,key,job,review,questions,catalog
   return {status:201,error:null,data:{jobId,version:input.version,items}};
 }
 
-export function saveMistakeBatch(ai,mainPath,catalogPath,owner,jobId,key,input,protection) {
+export function saveMistakeBatch(ai,mainPath,catalogPath,owner,jobId,key,input,protection,executionMode="live-deepseek") {
   if(!validMistakeBatch(key,input)) return fail(400,'INVALID_REQUEST');
+  const tables=executionMode==="archive-replay" ? ["AiReplayJob","AiReplayVersion","AI_REPLAY"]
+    : executionMode==="live-deepseek" ? ["AiLiveJob","AiLiveVersion","LIVE_DEEPSEEK"] : null;
+  if(!tables)return fail(503,'SERVICE_UNAVAILABLE');
   key=key.toLowerCase();
   const aiPath=ai.prepare('PRAGMA database_list').all().find(r=>r.name==='main')?.file;
   const files=[mainPath,catalogPath,aiPath];
@@ -115,10 +118,11 @@ export function saveMistakeBatch(ai,mainPath,catalogPath,owner,jobId,key,input,p
   // receipt replayable, or rolls back the complete canonical transaction.
   ai.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
   try {
-    const job=ai.prepare('SELECT * FROM AiLiveJob WHERE owner=? AND id=?').get(owner,jobId);
+    const job=ai.prepare("SELECT * FROM "+tables[0]+" WHERE owner=? AND id=?").get(owner,jobId);
     if(!job)return fail(404,'RESOURCE_NOT_FOUND');
     if(protection.attachmentIds.has(job.attachment))return fail(409,'PRACTICE_RESOURCE_PROTECTED');
-    const review=ai.prepare('SELECT * FROM AiLiveVersion WHERE owner=? AND job=? AND version=?').get(owner,jobId,input.version);
+    const review=ai.prepare("SELECT * FROM "+tables[1]+" WHERE owner=? AND job=? AND version=?").get(owner,jobId,input.version);
+    if (!ai.prepare("SELECT 1 FROM "+tables[1]+" WHERE owner=? AND job=? AND version=1 AND origin=?").get(owner,jobId,tables[2])) return fail(409,"REVIEW_REQUIRED");
     const questions=review?JSON.parse(review.payload).questions:[];
     if(review&&(!validQuestions(questions,{allowPersonal:true})||questions.length!==3||questions.some((q,i)=>q.id!==i+1)))return fail(409,'INVALID_REVIEW_SHAPE');
     const main=new DatabaseSync(mainPath);
@@ -128,7 +132,7 @@ export function saveMistakeBatch(ai,mainPath,catalogPath,owner,jobId,key,input,p
         const current=expandBatchProtection(main,owner,protection);
         const result=current.attachmentIds.has(job.attachment)
           ? fail(409,'PRACTICE_RESOURCE_PROTECTED')
-          : commitCanonical(main,input,owner,jobId,key,job,review,questions,catalogPath,current.mistakeIds);
+          : commitCanonical(main,input,owner,jobId,key,job,review,questions,catalogPath,current.mistakeIds,executionMode);
         main.exec('COMMIT');return result;
       }catch(error){main.exec('ROLLBACK');throw error;}
     }finally{main.close();}
