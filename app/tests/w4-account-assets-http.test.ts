@@ -532,6 +532,44 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     assert.equal(restored.json.data.revision, 4);
     assert.equal((await assetCall("GET", `understandings/${understanding.id}/history`, owner)).json.data.history.at(-1).event, "restored");
     assert.equal((await assetCall("POST", "understandings/retained", owner, restore)).status, 404);
+
+    const counts = () => Promise.all([
+      prisma.accountMistake.count({ where: { userId: owner.id } }),
+      prisma.accountNote.count({ where: { userId: owner.id } }),
+      prisma.accountUnderstanding.count({ where: { userId: owner.id } }),
+    ]);
+    const initial = await counts();
+    const rounds = [];
+    for (let round = 0; round < 10; round++) {
+      const key = randomUUID();
+      const nodeId = `b05-node-${round}`;
+      await prisma.knowledgeNode.create({ data: { id: nodeId, subjectId: subject.id, chapterId: chapter.id, name: nodeId } });
+      const noteBody = { subjectId: subject.id, nodeIds: [nodeId], body: `B05 note ${round}` };
+      const start = performance.now();
+      const timed = async (request: Promise<{ status: number }>) => {
+        const result = await request;
+        return { status: result.status, finishedMs: Math.round(performance.now() - start) };
+      };
+      const result = await Promise.all([
+        timed(mistakeRoute.POST(make("POST", "/api/mistakes", writeHeaders(owner), {
+          title: nodeId, content: "B05 fixture", source: "proofread", confirmed: true,
+          subjectId: subject.id, nodeIds: [nodeId], clientActionId: key,
+        }))),
+        timed(assetCall("POST", "notes", owner, noteBody, key)),
+        timed(assetCall("POST", "understandings", owner, { subjectId: subject.id, nodeId, body: "B05 fixture" })),
+      ]);
+      const final = await counts();
+      rounds.push({ round, key, result, final });
+      if (result.some(entry => entry.status !== 201)) console.log("B05_FAILURE", JSON.stringify(rounds.at(-1)));
+      assert.deepEqual(result.map(entry => entry.status), [201, 201, 201]);
+      assert.deepEqual(final, initial.map(count => count + round + 1));
+      const replay = await assetCall("POST", "notes", owner, noteBody, key);
+      assert.equal(replay.status, 200);
+      assert.equal((await assetCall("POST", "notes", owner, { ...noteBody, body: "changed" }, key)).status, 409);
+      assert.equal((await assetCall("GET", `notes/${replay.json.data.id}`, other)).status, 404);
+      assert.deepEqual(await counts(), final);
+    }
+    console.log("B05_ROUNDS", JSON.stringify(rounds));
   } finally {
     closeKnowledgeRuntime();
     await prisma.$disconnect();
