@@ -359,6 +359,9 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
         if (types.has("ANSWERS_AND_EXPLANATIONS")) {
           const answer = mistake.answer && (nonblank(mistake.answer.originalAnswer) || nonblank(mistake.answer.explanation)) ? mistake.answer : undefined;
           if (answer) {
+            if (!nonblank(answer.explanation)) {
+              warnings.push({ code: "MISSING_ANSWER_OR_EXPLANATION", message: "该错题暂无已确认解析", nodeId: node.id, assetId: mistake.id });
+            }
             textLength += answer.originalAnswer.length + answer.explanation.length;
             if (selection.answerPlacement === "AFTER_EACH_QUESTION") block.answer = answer;
             else answerAppendix.push({ questionNumber: number, assetId: mistake.id, nodeId: node.id, ...answer });

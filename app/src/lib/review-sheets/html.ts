@@ -58,7 +58,7 @@ function formula(value: string): string {
 function answerBody(answer: ReviewSheetAnswer): string {
   return `<div class="answer"><div class="answer-label">答案与解析</div>${
     answer.originalAnswer.trim() ? `<div class="answer-row"><strong>答案：</strong>${prose(answer.originalAnswer)}</div>` : ""
-  }${answer.explanation.trim() ? `<div class="answer-row"><strong>解析：</strong>${prose(answer.explanation)}</div>` : ""}</div>`;
+  }${answer.explanation.trim() ? `<div class="answer-row"><strong>解析：</strong>${prose(answer.explanation)}</div>` : '<div class="answer-row">暂无已确认解析</div>'}</div>`;
 }
 
 function blockHtml(block: ReviewSheetBlock, preview: ReviewSheetPreview): string {

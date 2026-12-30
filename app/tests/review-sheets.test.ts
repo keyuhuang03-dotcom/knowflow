@@ -80,6 +80,18 @@ test("ambiguous structured mistakes reject the whole export", () => {
   }
 });
 
+test("approved answers without explanations disclose the gap only in answer layouts", () => {
+  const fixture = source();
+  fixture.mistakes[0].answer = { originalAnswer: "1", explanation: "" };
+  for (const answerPlacement of ["AFTER_EACH_QUESTION", "AT_END"]) {
+    const preview = compileReviewSheet(fixture, selection({ answerPlacement }));
+    assert.ok(preview.warnings.some(warning => warning.assetId === "mistake-one" && warning.message.includes("暂无已确认解析")));
+    assert.match(renderReviewSheetHtml(preview), /暂无已确认解析/);
+  }
+  const preview = compileReviewSheet(fixture, selection({ contentTypes: ["MISTAKES"] }));
+  assert.doesNotMatch(renderReviewSheetHtml(preview), /暂无已确认解析/);
+});
+
 test("review sheet request is strict, normalized and rejects owner, unknown and malformed fields", () => {
   const parsed = selection();
   assert.equal(parsed.title, "期末 复习单");
