@@ -526,11 +526,17 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     assert.equal((await assetCall("GET", retainedPath, owner)).json.data.revision, 3);
     assert.equal((await assetCall("POST", "understandings/retained", other, restore)).status, 404);
     assert.equal((await assetCall("POST", "understandings/retained", owner, { ...restore, expectedRevision: 2 })).status, 409);
-    const restored = await assetCall("POST", "understandings/retained", owner, restore);
+    const competingRestores = await Promise.all([
+      assetCall("POST", "understandings/retained", owner, restore),
+      assetCall("POST", "understandings/retained", owner, restore),
+    ]);
+    assert.deepEqual(competingRestores.map(result => result.status).sort(), [200, 404]);
+    const restored = competingRestores.find(result => result.status === 200)!;
     assert.equal(restored.status, 200, JSON.stringify(restored.json));
     assert.equal(restored.json.data.id, understanding.id);
     assert.equal(restored.json.data.revision, 4);
-    assert.equal((await assetCall("GET", `understandings/${understanding.id}/history`, owner)).json.data.history.at(-1).event, "restored");
+    const restorationHistory = (await assetCall("GET", `understandings/${understanding.id}/history`, owner)).json.data.history;
+    assert.deepEqual(restorationHistory.map((entry: Json) => entry.event), ["created", "updated", "deleted", "restored"]);
     assert.equal((await assetCall("POST", "understandings/retained", owner, restore)).status, 404);
 
     const counts = () => Promise.all([
