@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -580,14 +582,30 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     const lockedNote = { subjectId: subject.id, nodeIds: [NODE_A], body: "B05 SQLite timeout fixture" };
     const lockedKey = randomUUID();
     const beforeLock = await counts();
-    const locker = new DatabaseSync(w3Path);
+    const [primary] = await prisma.$queryRaw<Array<{ file: string }>>`PRAGMA database_list`;
+    assert.equal(await realpath(primary.file), await realpath(w3Path));
+    const locker = spawn(process.execPath, ["-e", `
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec("BEGIN IMMEDIATE");
+      process.send(require("node:fs").realpathSync(db.prepare("PRAGMA database_list").get().file));
+      process.once("message", () => { db.exec("ROLLBACK"); db.close(); process.disconnect(); });
+    `, w3Path], { stdio: ["ignore", "inherit", "inherit", "ipc"] });
+    const exited = once(locker, "exit");
     try {
-      locker.exec("BEGIN IMMEDIATE");
+      const lockPath = await Promise.race([
+        once(locker, "message").then(([path]) => String(path)),
+        exited.then(() => assert.fail("SQLite writer exited before acquiring its lock")),
+      ]);
+      const [lockedFile, prismaFile] = await Promise.all([stat(lockPath), stat(primary.file)]);
+      assert.deepEqual([lockedFile.dev, lockedFile.ino], [prismaFile.dev, prismaFile.ino]);
       const blocked = await assetCall("POST", "notes", owner, lockedNote, lockedKey);
       assert.equal(blocked.status, 503);
       assert.equal(blocked.json.error.code, "DATABASE_BUSY");
+      assert.equal(locker.exitCode, null);
     } finally {
-      locker.close();
+      if (locker.connected) locker.send("release");
+      await exited;
     }
     assert.deepEqual(await counts(), beforeLock);
     const recoveredNote = await assetCall("POST", "notes", owner, lockedNote, lockedKey);
