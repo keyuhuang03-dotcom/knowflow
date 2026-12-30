@@ -67,6 +67,19 @@ test("structured mistakes render ordered prompts and formulas without raw answer
   assert.doesNotMatch(JSON.stringify(preview) + html, /PRIVATE_/);
 });
 
+test("ambiguous structured mistakes reject the whole export", () => {
+  for (const unit of [
+    { prompt: { text: "stem", answer: "private" }, latex: "x" },
+    { prompt: "stem", latex: ["x"] },
+    { prompt: "stem", nested: { attachmentId: "private" } },
+  ]) {
+    const fixture = source();
+    fixture.mistakes[0].content = JSON.stringify({ units: [{ prompt: "valid first unit" }, unit] });
+    assert.throws(() => compileReviewSheet(fixture, selection({ contentTypes: ["MISTAKES"] })),
+      failure("REVIEW_SHEET_SELECTION_INVALID", 422));
+  }
+});
+
 test("review sheet request is strict, normalized and rejects owner, unknown and malformed fields", () => {
   const parsed = selection();
   assert.equal(parsed.title, "期末 复习单");
