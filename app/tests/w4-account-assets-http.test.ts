@@ -576,6 +576,26 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
       assert.deepEqual(await counts(), final);
     }
     console.log("B05_ROUNDS", JSON.stringify(rounds));
+
+    const lockedNote = { subjectId: subject.id, nodeIds: [NODE_A], body: "B05 SQLite timeout fixture" };
+    const lockedKey = randomUUID();
+    const beforeLock = await counts();
+    const locker = new DatabaseSync(w3Path);
+    try {
+      locker.exec("BEGIN IMMEDIATE");
+      const blocked = await assetCall("POST", "notes", owner, lockedNote, lockedKey);
+      assert.equal(blocked.status, 503);
+      assert.equal(blocked.json.error.code, "DATABASE_BUSY");
+    } finally {
+      locker.close();
+    }
+    assert.deepEqual(await counts(), beforeLock);
+    const recoveredNote = await assetCall("POST", "notes", owner, lockedNote, lockedKey);
+    assert.equal(recoveredNote.status, 201);
+    const replayedNote = await assetCall("POST", "notes", owner, lockedNote, lockedKey);
+    assert.equal(replayedNote.status, 200);
+    assert.equal(replayedNote.json.data.id, recoveredNote.json.data.id);
+    assert.deepEqual(await counts(), [beforeLock[0], beforeLock[1] + 1, beforeLock[2]]);
   } finally {
     closeKnowledgeRuntime();
     await prisma.$disconnect();
