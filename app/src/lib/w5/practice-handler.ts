@@ -124,6 +124,8 @@ type Attempt = {
   id: string; revision: number; status: 'IN_PROGRESS' | 'SUBMITTED' | 'ABANDONED'
   setId: string; setRevision: number; items: Item[]; answers: Answer[]
   autoGrades?: AutoGrade[]
+  createdAt?: string
+  submittedAt?: string
   abandonedAt?: string
   security?: SecurityTag
 }
@@ -198,6 +200,7 @@ export type PracticeHandlerDependencies = {
   select: (owner: string, input: PracticeInput) => Item[] | null
   selectMistakes?: (owner: string, subjectId: string, catalogVersion: string, ids: string[]) => Item[] | null
   listPracticeSets?: (owner: string) => PracticeSet[]
+  listAttempts?: (owner: string, after: string, limit: number) => Pick<Attempt, 'id' | 'setId' | 'setRevision' | 'revision' | 'status' | 'createdAt' | 'submittedAt'>[]
   loadMaterialSet?: (owner: string, materialSetId: string, revision: number) => MaterialPracticeSnapshot | null
   resolveAttachment?: (owner: string, id: string) => unknown
   transaction?: <T>(work: () => T) => T
@@ -287,7 +290,7 @@ function mapMaterialQuestion(material: MaterialPracticeSnapshot, question: Mater
  * supplies the owner and this file never reads an identity from the body.
  */
 export function createPracticeHandler({
-  stores, select, selectMistakes, listPracticeSets = () => [], loadMaterialSet, resolveAttachment = () => false,
+  stores, select, selectMistakes, listPracticeSets = () => [], listAttempts, loadMaterialSet, resolveAttachment = () => false,
   transaction = work => work(), download, afterCreateExport, returnMistake, activeProtection, currentMistakeRevision, figureDigest,
 }: PracticeHandlerDependencies) {
   const { sets, setHeads, attempts, exports, grades, operations, exportInputs, references } = stores
@@ -449,6 +452,20 @@ export function createPracticeHandler({
 
   return async (request: Request, owner: string): Promise<Response> => {
     const url = new URL(request.url)
+    if (request.method === 'GET' && url.pathname === '/api/v1/practice/attempts') {
+      const cursor = url.searchParams.get('cursor') ?? ''
+      const rawLimit = url.searchParams.get('limit') ?? '20'
+      if (!/^(?:[1-9]|[1-4][0-9]|50)$/.test(rawLimit) ||
+          (url.searchParams.has('cursor') && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(cursor)) ||
+          [...url.searchParams.keys()].some(key => !['limit', 'cursor'].includes(key) || url.searchParams.getAll(key).length !== 1)) {
+        return send(invalid())
+      }
+      if (!listAttempts) return send(failure(503, 'SERVICE_UNAVAILABLE'))
+      const limit = Number(rawLimit)
+      const rows = listAttempts(owner, cursor, limit + 1)
+      const items = rows.slice(0, limit)
+      return send(success(200, { items, nextCursor: rows.length > limit ? items.at(-1)?.id : null }))
+    }
     if (url.pathname === '/api/v1/practice/question-reviews') {
       if (request.method === 'GET') {
         const protectedIds = protectionFor(owner).mistakeIds
@@ -719,7 +736,7 @@ export function createPracticeHandler({
             if (!hasCurrentReview(owner, source)) { reply = reviewRequired(); break }
             const created: Attempt = {
               id: randomUUID(), setId: input.setId as string, setRevision: input.setRevision as number,
-              revision: 1, status: 'IN_PROGRESS', items: source.items.map(publicItem), answers: [],
+              revision: 1, status: 'IN_PROGRESS', items: source.items.map(publicItem), answers: [], createdAt: new Date().toISOString(),
               security: source.security,
             }
             attempts.set(scope(owner, created.id), created)
@@ -792,7 +809,7 @@ export function createPracticeHandler({
                 })
               }
               next = {
-                ...advancing, status: 'SUBMITTED', answers: submitted,
+                ...advancing, status: 'SUBMITTED', answers: submitted, submittedAt: new Date().toISOString(),
                 autoGrades: [...(attempt.autoGrades ?? []), ...autoGrades],
               }
             }

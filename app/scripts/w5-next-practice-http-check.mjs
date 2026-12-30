@@ -480,6 +480,18 @@ try{
     return {id:a.id,token:session.accessToken};
   };
   const device1=await login();
+  const device2History=await login();
+  const historyPath='practice/attempts?limit=1';
+  const firstHistoryPage=await call('GET',historyPath,200,device1);
+  assert.equal(firstHistoryPage.items.length,1);
+  assert.equal(typeof firstHistoryPage.nextCursor,'string');
+  assert.deepEqual(await call('GET',historyPath,200,device2History),firstHistoryPage);
+  const nextHistoryPage=await call('GET',historyPath+'&cursor='+firstHistoryPage.nextCursor,200,device2History);
+  assert.ok(nextHistoryPage.items[0].id>firstHistoryPage.items[0].id);
+  assert.ok(firstHistoryPage.items.every(item=>!('answers' in item)&&!('items' in item)));
+  assert.deepEqual(await call('GET',historyPath,200,b),{items:[],nextCursor:null});
+  await call('GET',historyPath+'&cursor=invalid',400,device2History);
+  await call('GET','practice/attempts?limit=51',400,device2History);
   const sheet={subjectId:'math',nodeIds:['math-limits'],contentTypes:['MISTAKES'],
     assets:{mistakeIds:['w5-selected-1']}};
   const graph='knowledge/personal-assets?subjectId=math';
