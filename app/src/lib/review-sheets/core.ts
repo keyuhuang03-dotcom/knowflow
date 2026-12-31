@@ -54,6 +54,7 @@ export interface ReviewSheetBlock {
   type: "DEFINITION" | "FORMULA" | "PERSONAL_UNDERSTANDING" | "NOTE" | "MISTAKE";
   nodeId: string;
   body: string;
+  images?: ReviewNoteImage[];
   assetId?: string;
   revision?: number;
   title?: string;
@@ -106,9 +107,11 @@ export interface ReviewCatalogNode {
   definition: string;
   formula: string;
 }
+export interface ReviewNoteImage { attachmentId: string; sha256: string; mimeType: string }
 export interface ReviewNoteSource {
   id: string; revision: number; title: string | null; body: string;
   createdAt: string; linkedNodeIds: string[];
+  images?: ReviewNoteImage[];
 }
 export interface ReviewUnderstandingSource {
   id: string; revision: number; nodeId: string; body: string; createdAt: string;
@@ -335,6 +338,7 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
         add({
           id: `note:${note.id}`, type: "NOTE", nodeId: node.id, assetId: note.id, revision: note.revision,
           ...(note.title?.trim() ? { title: note.title.trim() } : {}), body: note.body, linkedNodeIds: note.linkedNodeIds,
+          ...(note.images?.length ? { images: note.images } : {}),
         });
       }
     }

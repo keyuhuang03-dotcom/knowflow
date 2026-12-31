@@ -12,6 +12,11 @@ import {
 } from "./core";
 import { renderReviewSheetHtml } from "./html";
 import { collectActivePracticeProtection } from "@/lib/w5/practice-access";
+import { GET as readAttachment } from "@/app/api/v1/attachments/[attachmentId]/content/route";
+import { createHash } from "node:crypto";
+import sharp from "sharp";
+
+const pdfImages = new WeakMap<ReviewSheetPreview, Map<string, string>>();
 
 type Row = Record<string, unknown>;
 const unavailable = (message = "当前权威知识库或个人资产来源暂不可用") =>
@@ -66,7 +71,9 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
     const [noteRows, understandingRows, mistakeRows] = await Promise.all([
       prisma.accountNote.findMany({
         where: { userId: owner, subjectId: canonicalW3SubjectId, deletedAt: null },
-        include: { nodeLinks: { select: { nodeId: true } } },
+        include: { nodeLinks: { select: { nodeId: true } }, attachments: {
+          orderBy: { position: "asc" }, select: { attachmentId: true, attachment: { select: { sha256: true, mimeType: true } } },
+        } },
       }),
       prisma.accountUnderstanding.findMany({
         where: { userId: owner, subjectId: canonicalW3SubjectId, deletedAt: null },
@@ -77,9 +84,10 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
         include: { nodeLinks: { select: { nodeId: true } } },
       }),
     ]);
-    const notes: ReviewNoteSource[] = noteRows.filter((row) => typeof row.body === "string" && row.body.trim()).map((row) => ({
+    const notes: ReviewNoteSource[] = noteRows.filter((row) => row.body.trim() || row.attachments.length).map((row) => ({
       id: row.id, revision: row.revision, title: row.title, body: row.body, createdAt: iso(row.createdAt),
       linkedNodeIds: row.nodeLinks.map((link) => link.nodeId),
+      images: row.attachments.map(({ attachmentId, attachment }) => ({ attachmentId, ...attachment })),
     }));
     const understandings: ReviewUnderstandingSource[] = understandingRows
       .filter((row) => typeof row.body === "string" && row.body.trim()).map((row) => ({
@@ -128,24 +136,55 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
   }
 }
 
-export async function readReviewSheet(owner: string, selection: ReviewSheetSelection): Promise<ReviewSheetPreview> {
+export async function readReviewSheet(owner: string, selection: ReviewSheetSelection, request: Request): Promise<ReviewSheetPreview> {
   const source = await loadReviewSheetSource(owner, selection.subjectId);
-  if (selection.contentTypes.includes("NOTES") && selection.assets.noteIds.length) {
-    const illustrated = await prisma.accountNoteAttachment.count({
-      where: {userId:owner,noteId:{in:selection.assets.noteIds}}
-    });
-    if (illustrated) throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID",
-      "当前复习单无法导出图片笔记，请移除所选图片笔记后重试");
-  }
   // compileReviewSheet validates node IDs against this exact current PUBLISHED snapshot.
   const protection = collectActivePracticeProtection(owner);
-  return compileReviewSheet({ ...source, mistakes: source.mistakes.filter(({ id }) => !protection.mistakeIds.has(id)) }, selection);
+  const preview = compileReviewSheet({ ...source, mistakes: source.mistakes.filter(({ id }) => !protection.mistakeIds.has(id)) }, selection);
+  const images = new Map<string, string>();
+  let total = 0;
+  for (const section of preview.sections) for (const block of section.blocks) for (const image of block.images ?? []) {
+    if (!["image/png", "image/jpeg", "image/webp"].includes(image.mimeType)) {
+      throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID", "所选笔记含不支持的图片格式");
+    }
+    const response = await readAttachment(new Request(request.url, { headers: request.headers }),
+      { params: Promise.resolve({ attachmentId: image.attachmentId }) });
+    if (!response.ok) {
+      throw new ReviewSheetFailure(response.status === 409 ? 409 : 422, "REVIEW_SHEET_SELECTION_INVALID",
+        response.status === 409 ? "练习进行中，所选笔记的图片暂不可访问" : "所选笔记的图片缺失、损坏或不可访问");
+    }
+    const length = Number(response.headers.get("content-length"));
+    total += length;
+    if (!Number.isSafeInteger(length) || length < 1 || total > 16 * 1024 * 1024) {
+      await response.body?.cancel();
+      throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID", "所选笔记图片总量超过 16 MiB");
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length !== length || response.headers.get("content-type") !== image.mimeType ||
+        createHash("sha256").update(bytes).digest("hex") !== image.sha256) {
+      throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID", "所选笔记图片已变化或损坏");
+    }
+    try {
+      await sharp(bytes, { limitInputPixels: 16_000_000, failOn: "error" }).stats();
+    } catch {
+      throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID", "所选笔记的图片无法解码或像素超限");
+    }
+    if (selection.sourceDigest) images.set(image.attachmentId, `data:${image.mimeType};base64,${bytes.toString("base64")}`);
+  }
+  const current = collectActivePracticeProtection(owner);
+  if (preview.sections.some(section => section.blocks.some(block =>
+    (block.type === "MISTAKE" && block.assetId && current.mistakeIds.has(block.assetId)) ||
+    block.images?.some(image => current.attachmentIds.has(image.attachmentId))))) {
+    throw new ReviewSheetFailure(409, "REVIEW_SHEET_SELECTION_INVALID", "练习进行中，所选资源暂不可访问");
+  }
+  pdfImages.set(preview, images);
+  return preview;
 }
 
 /** Renders the exact preview just read for this request; it never reuses stored content. */
 export async function generateReviewSheetPdf(preview: ReviewSheetPreview): Promise<Buffer> {
   try {
-    return await renderHtmlPdf(renderReviewSheetHtml(preview), { browser: defaultBrowser(), tempRoot: os.tmpdir() });
+    return await renderHtmlPdf(renderReviewSheetHtml(preview, pdfImages.get(preview)), { browser: defaultBrowser(), tempRoot: os.tmpdir() });
   } catch (error) {
     console.error("[review-sheet-pdf]", error instanceof Error ? error.message : "render failed");
     throw unavailable("复习单生成服务暂不可用，请稍后重试");

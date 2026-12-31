@@ -61,7 +61,7 @@ function answerBody(answer: ReviewSheetAnswer): string {
   }${answer.explanation.trim() ? `<div class="answer-row"><strong>解析：</strong>${prose(answer.explanation)}</div>` : '<div class="answer-row">暂无已确认解析</div>'}</div>`;
 }
 
-function blockHtml(block: ReviewSheetBlock, preview: ReviewSheetPreview): string {
+function blockHtml(block: ReviewSheetBlock, preview: ReviewSheetPreview, images?: ReadonlyMap<string, string>): string {
   if (block.type === "DEFINITION") {
     return `<div class="content-block"><h3>定义</h3>${prose(block.body)}</div>`;
   }
@@ -72,9 +72,16 @@ function blockHtml(block: ReviewSheetBlock, preview: ReviewSheetPreview): string
     return `<div class="content-block personal"><h3>个人理解</h3>${prose(block.body)}</div>`;
   }
   if (block.type === "NOTE") {
+    const illustrations = (block.images ?? []).map(({ attachmentId }) => {
+      const src = images?.get(attachmentId);
+      if (!src || !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(src)) {
+        throw new Error("Verified note image is unavailable");
+      }
+      return `<figure class="note-image"><img src="${src}" alt=""></figure>`;
+    }).join("");
     return `<div class="content-block personal"><h3>笔记${block.title ? ` · ${escapeHtml(block.title)}` : ""}</h3>${prose(block.body)}${
       block.linkedNodeIds?.length ? `<div class="links">关联知识点：${escapeHtml(block.linkedNodeIds.join("、"))}</div>` : ""
-    }</div>`;
+    }${illustrations}</div>`;
   }
   const answer = preview.answerPlacement === "AFTER_EACH_QUESTION" ? block.answer : undefined;
   return `<article class="content-block question"><h2>第 ${block.questionNumber} 题</h2><h3>${escapeHtml(block.title ?? "")}</h3>${
@@ -90,9 +97,9 @@ function blockHtml(block: ReviewSheetBlock, preview: ReviewSheetPreview): string
  * Raw request fields are never accepted here; every string is escaped or passed through KaTeX
  * with trust disabled and MathML output.
  */
-export function renderReviewSheetHtml(preview: ReviewSheetPreview): string {
+export function renderReviewSheetHtml(preview: ReviewSheetPreview, images?: ReadonlyMap<string, string>): string {
   const body = preview.sections.map((section) => `<section class="node-section"><h1 class="node-title">${escapeHtml(section.title)}</h1>${
-    section.blocks.map((block) => blockHtml(block, preview)).join("")
+    section.blocks.map((block) => blockHtml(block, preview, images)).join("")
   }</section>`).join("");
   const appendix = preview.answerAppendix.length ? `<section class="appendix"><h2>参考答案与解析</h2>${
     preview.answerAppendix.map((entry) => `<div class="appendix-item"><h3>第 ${entry.questionNumber} 题</h3>${answerBody({
@@ -100,7 +107,7 @@ export function renderReviewSheetHtml(preview: ReviewSheetPreview): string {
     })}</div>`).join("")
   }</section>` : "";
   return `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
 <title>${escapeHtml(preview.title)}</title><style>
 @page { size: A4 portrait; margin: 17mm 18mm; }
 * { box-sizing: border-box; }
@@ -126,6 +133,8 @@ p { margin: 0 0 .65em; white-space: normal; orphans: 2; widows: 2; }
 .working-space { position: relative; height: 45mm; margin: 3mm 0 1mm; border: .55pt dashed #999; }
 .working-space span { position: absolute; top: 1.2mm; left: 2mm; color: #999; font-size: 8pt; }
 .formula, .math-display { margin: 1.8mm 0; text-align: center; break-inside: avoid; page-break-inside: avoid; }
+.note-image { margin: 3mm 0; break-inside: avoid; text-align: center; }
+.note-image img { display: block; margin: auto; width: auto; height: auto; max-width: 100%; max-height: 220mm; object-fit: contain; }
 .math-inline math { font-size: 1.04em; }
 .formula-fallback { text-align: left; }
 code { padding: .05em .25em; background: #f1f1f1; font: 9.5pt Consolas, monospace; }
