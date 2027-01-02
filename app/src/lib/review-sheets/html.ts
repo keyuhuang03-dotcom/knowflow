@@ -71,14 +71,14 @@ function blockHtml(block: ReviewSheetBlock, preview: ReviewSheetPreview, images?
   if (block.type === "PERSONAL_UNDERSTANDING") {
     return `<div class="content-block personal"><h3>个人理解</h3>${prose(block.body)}</div>`;
   }
+  const illustrations = (block.images ?? []).map(({ attachmentId }) => {
+    const src = images?.get(attachmentId);
+    if (!src || !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(src)) {
+      throw new Error("Verified print image is unavailable");
+    }
+    return `<figure class="note-image"><img src="${src}" alt=""></figure>`;
+  }).join("");
   if (block.type === "NOTE") {
-    const illustrations = (block.images ?? []).map(({ attachmentId }) => {
-      const src = images?.get(attachmentId);
-      if (!src || !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(src)) {
-        throw new Error("Verified note image is unavailable");
-      }
-      return `<figure class="note-image"><img src="${src}" alt=""></figure>`;
-    }).join("");
     return `<div class="content-block personal"><h3>笔记${block.title ? ` · ${escapeHtml(block.title)}` : ""}</h3>${prose(block.body)}${
       block.linkedNodeIds?.length ? `<div class="links">关联知识点：${escapeHtml(block.linkedNodeIds.join("、"))}</div>` : ""
     }${illustrations}</div>`;
@@ -88,7 +88,7 @@ function blockHtml(block: ReviewSheetBlock, preview: ReviewSheetPreview, images?
     prose(block.body)
   }${block.linkedNodeIds?.length ? `<div class="links">关联知识点：${escapeHtml(block.linkedNodeIds.join("、"))}</div>` : ""}${
     block.personalReason ? `<div class="reason"><strong>个人错因：</strong>${prose(block.personalReason)}</div>` : ""
-  }${preview.handwritingSpace ? `<div class="working-space" aria-label="手写作答区"><span>作答区</span></div>` : ""
+  }${illustrations}${preview.handwritingSpace ? `<div class="working-space" aria-label="手写作答区"><span>作答区</span></div>` : ""
   }${answer ? answerBody(answer) : ""}</article>`;
 }
 

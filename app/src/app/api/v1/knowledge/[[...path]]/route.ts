@@ -40,22 +40,27 @@ async function handleKnowledge(request: Request, userId: string) {
       where: {
         id: { in: data.nodes.map(({ id }) => id) },
         subjectId: data.subjectRef?.w3SubjectId ?? data.subjectId,
-        catalogArchived: false,
       },
-      select: { id: true },
+      select: { id: true, bindingClass: true, catalogArchived: true },
     });
-    const bindable = new Set(nodes.map(({ id }) => id));
+    const byId = new Map(nodes.map(node => [node.id, node]));
     const headers = new Headers(response.headers);
     headers.delete("content-length");
     return Response.json({
       ...payload,
       data: {
         ...data,
-        nodes: data.nodes.map((node) => ({
-          ...node,
-          bindable: bindable.has(node.id),
-          bindingBlockReason: bindable.has(node.id) ? null : "CANONICAL_NODE_UNAVAILABLE",
-        })),
+        nodes: data.nodes.map((node) => {
+          const canonical = byId.get(node.id);
+          const directory = canonical?.bindingClass === "DIRECTORY";
+          const bindable = !!canonical && !canonical.catalogArchived && !directory;
+          return {
+            ...node,
+            nodeClass: canonical?.bindingClass ?? null,
+            bindable,
+            bindingBlockReason: bindable ? null : directory ? "DIRECTORY_NODE" : "CANONICAL_NODE_UNAVAILABLE",
+          };
+        }),
       },
     }, { status: response.status, headers });
   } catch (error) {

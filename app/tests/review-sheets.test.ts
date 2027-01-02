@@ -60,12 +60,24 @@ test("image-only notes preserve image order and bind images to the preview diges
   const preview = compileReviewSheet(fixture, selected);
   const block = preview.sections.flatMap(section => section.blocks).find(item => item.assetId === note.id);
   assert.deepEqual(block?.images?.map(image => image.attachmentId), ["first", "second"]);
-  assert.throws(() => renderReviewSheetHtml(preview), /Verified note image/);
+  assert.throws(() => renderReviewSheetHtml(preview), /Verified print image/);
   const images = new Map([["first", "data:image/png;base64,AAAA"], ["second", "data:image/png;base64,BBBB"]]);
   assert.match(renderReviewSheetHtml(preview, images), /AAAA[\s\S]*BBBB/);
   assert.match(renderReviewSheetHtml(preview, images), /img-src data:/);
   note.images.reverse();
   assert.notEqual(compileReviewSheet(fixture, selected).sourceDigest, preview.sourceDigest);
+});
+
+test("approved mistake figures are printed without answers and affect the digest", () => {
+  const fixture = source();
+  const selected = selection({ contentTypes: ["MISTAKES"], assets: { mistakeIds: ["mistake-one"] } });
+  const without = compileReviewSheet(fixture, selected);
+  fixture.mistakes[0].images = [{ attachmentId: "approved", sha256: "fixture", mimeType: "image/png" }];
+  const preview = compileReviewSheet(fixture, selected);
+  assert.notEqual(preview.sourceDigest, without.sourceDigest);
+  const html = renderReviewSheetHtml(preview, new Map([["approved", "data:image/png;base64,AAAA"]]));
+  assert.match(html, /计算左极限。[\s\S]*data:image\/png;base64,AAAA/);
+  assert.doesNotMatch(html, /先化简再求值。/);
 });
 
 test("structured mistakes render ordered prompts and formulas without raw answers or private metadata", () => {

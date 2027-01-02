@@ -120,6 +120,7 @@ export interface ReviewMistakeSource {
   id: string; revision: number; title: string; content: string;
   userNote: string | null; createdAt: string; linkedNodeIds: string[];
   answer?: ReviewSheetAnswer;
+  images?: ReviewNoteImage[];
 }
 export interface ReviewSheetSource {
   subjectId: string;
@@ -355,6 +356,7 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
           id: `mistake:${mistake.id}`, type: "MISTAKE", nodeId: node.id, assetId: mistake.id,
           revision: mistake.revision, title: mistake.title, body: stem, linkedNodeIds: mistake.linkedNodeIds,
           questionNumber: number,
+          ...(mistake.images?.length ? { images: mistake.images } : {}),
         };
         if (types.has("MISTAKE_REASONS")) {
           if (nonblank(mistake.userNote)) block.personalReason = mistake.userNote;

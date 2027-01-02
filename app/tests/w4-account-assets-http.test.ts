@@ -519,6 +519,13 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     assert.equal((await assetCall("PATCH", "notes/" + imageNote.id, owner, { expectedRevision: 1, attachmentIds: ids })).status, 409);
     assert.equal((await assetCall("PATCH", "notes/" + imageNote.id, owner, { expectedRevision: 2, attachmentIds: [] })).status, 400);
     const imageHistory = await assetCall("GET", "notes/" + imageNote.id + "/history", owner);
+    assert.equal((await assetCall("POST", "notes", owner, {
+      ...request, body: "正文 ![图片](/uploads/new.png)",
+    }, randomUUID())).status, 400);
+    assert.equal((await assetCall("PATCH", "notes/" + imageNote.id, owner, {
+      expectedRevision: 2, body: "<img src=\"/uploads/new.png\">",
+    })).status, 400);
+    assert.equal((await assetCall("GET", "notes/" + imageNote.id, owner)).json.data.revision, 2);
     assert.deepEqual(imageHistory.json.data.history.map((x: Json) => x.snapshot.attachmentIds), [ids, pageIds]);
     assert.equal(await prisma.attachment.count({ where: { userId: owner.id } }), 6);
 
@@ -528,15 +535,24 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     assert.equal((await assetCall("GET", retainedPath, owner)).json.data.revision, 3);
     assert.equal((await assetCall("POST", "understandings/retained", other, restore)).status, 404);
     assert.equal((await assetCall("POST", "understandings/retained", owner, { ...restore, expectedRevision: 2 })).status, 409);
+    await prisma.knowledgeNode.update({ where: { id: NODE_A }, data: { bindingClass: "DIRECTORY" } });
+    assert.equal((await assetCall("POST", "understandings", owner, {
+      subjectId: subject.id, nodeIds: [NODE_A], body: "目录不允许新绑定",
+    })).status, 400);
+    assert.equal((await assetCall("POST", "understandings/retained", owner, {
+      assetId: understanding.id, expectedRevision: 3, nodeIds: [NODE_B],
+    })).status, 400);
     const competingRestores = await Promise.all([
       assetCall("POST", "understandings/retained", owner, restore),
-      assetCall("POST", "understandings/retained", owner, restore),
+      assetCall("POST", "understandings/retained", owner, { assetId: understanding.id, expectedRevision: 3 }),
     ]);
     assert.deepEqual(competingRestores.map(result => result.status).sort(), [200, 404]);
     const restored = competingRestores.find(result => result.status === 200)!;
     assert.equal(restored.status, 200, JSON.stringify(restored.json));
     assert.equal(restored.json.data.id, understanding.id);
     assert.equal(restored.json.data.revision, 4);
+    assert.deepEqual(restored.json.data.nodeIds, [NODE_A]);
+    await prisma.knowledgeNode.update({ where: { id: NODE_A }, data: { bindingClass: "KNOWLEDGE" } });
     const restorationHistory = (await assetCall("GET", `understandings/${understanding.id}/history`, owner)).json.data.history;
     assert.deepEqual(restorationHistory.map((entry: Json) => entry.event), ["created", "updated", "deleted", "restored"]);
     assert.equal((await assetCall("POST", "understandings/retained", owner, restore)).status, 404);

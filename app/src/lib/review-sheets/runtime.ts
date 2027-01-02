@@ -100,7 +100,8 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
       userNote: row.userNote, createdAt: iso(row.createdAt),
       linkedNodeIds: row.nodeLinks.map((link) => link.nodeId),
     }));
-    const row = getMaterialRuntime().storage.db.prepare(
+    const storage = getMaterialRuntime().storage.db;
+    const row = storage.prepare(
       "SELECT payload FROM practice_document WHERE collection='setHeads' AND owner_id=? AND item_key='question-reviews'"
     ).get(owner) as {payload: string} | undefined;
     const reviews: QuestionReview[] = row ? JSON.parse(row.payload) : [];
@@ -114,6 +115,9 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
       select: { mistakeId: true },
     });
     const aiMistakeIds = new Set(aiOrigins.map(({ mistakeId }) => mistakeId));
+    const figureMetadata = storage.prepare(
+      "SELECT mime_type AS mimeType FROM w5_material_image WHERE owner_id = ? AND id = ? AND sha256 = ?",
+    );
     for (const mistake of mistakes) {
       // Legacy AI batch bodies flattened the stem, answer and reasoning into the same text.
       // Only explicitly structured edits can be projected without guessing their boundaries.
@@ -121,6 +125,15 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
         mistake.content = "";
       }
       const approval = approvedReview(reviews, {kind:"mistake",id:mistake.id,revision:mistake.revision});
+      if (approval?.figures?.length) {
+        const hashes = new Map(approval.figures.map(figure => [figure.id, figure.sha256]));
+        const imageIds = new Set((approval.blocks ?? []).filter(block => block.kind === "image").map(block => block.value));
+        mistake.images = [...imageIds].map(attachmentId => {
+          const sha256 = hashes.get(attachmentId) ?? "";
+          const image = figureMetadata.get(owner, attachmentId, sha256) as { mimeType: string } | undefined;
+          return { attachmentId, sha256, mimeType: image?.mimeType ?? "" };
+        });
+      }
       if (approval?.referenceText?.trim()) {
         mistake.answer = { originalAnswer: approval.referenceText, explanation: "" };
       }

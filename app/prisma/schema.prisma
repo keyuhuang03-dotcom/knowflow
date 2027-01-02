@@ -70,6 +70,7 @@ model KnowledgeNode {
   subjectPart String?
   catalogImported Boolean @default(false)
   catalogArchived Boolean @default(false)
+  bindingClass String @default("KNOWLEDGE")
   catalogOrder Int @default(0)
   pageStart    Int?
   pageEnd      Int?
@@ -85,6 +86,7 @@ model KnowledgeNode {
   accountMistakeLinks AccountMistakeNode[]
   accountNoteLinks     AccountNoteNode[]
   accountUnderstandings AccountUnderstanding[]
+  understandingLinks AccountUnderstandingNode[]
   createdAt    DateTime @default(now())
 }
 
@@ -515,9 +517,19 @@ model AccountUnderstanding {
   subject   Subject  @relation(fields: [subjectId], references: [id], onDelete: Restrict)
   node      KnowledgeNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
   histories AccountUnderstandingHistory[]
+  nodeLinks AccountUnderstandingNode[]
 
   @@unique([userId, nodeId])
   @@index([userId, subjectId, updatedAt])
+}
+
+model AccountUnderstandingNode {
+  understandingId String
+  nodeId String
+  understanding AccountUnderstanding @relation(fields: [understandingId], references: [id], onDelete: Restrict)
+  node KnowledgeNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+  @@id([understandingId, nodeId])
+  @@index([nodeId, understandingId])
 }
 
 model AccountUnderstandingHistory {

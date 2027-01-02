@@ -1,6 +1,7 @@
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { validSession, SESSION_COOKIE } from "@/lib/auth";
+import { ACCOUNT_SESSION_COOKIE, validSession, SESSION_COOKIE } from "@/lib/auth";
+import { getSession } from "@/lib/auth-v1";
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import KnowFlowShell from "@/components/ui/KnowFlowShell";
@@ -36,8 +37,18 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const path = (await headers()).get("x-knowflow-path");
-  if (path !== "/login" && !validSession((await cookies()).get(SESSION_COOKIE)?.value)) redirect("/login");
+  const requestHeaders = await headers();
+  const path = requestHeaders.get("x-knowflow-path");
+  const sessionCookies = await cookies();
+  const accountNotes = path === "/notes" && sessionCookies.has(ACCOUNT_SESSION_COOKIE);
+  if (accountNotes) {
+    const session = await getSession(new Request("https://localhost/api/v1/auth/session", {
+      headers: { cookie: requestHeaders.get("cookie") ?? "" },
+    }));
+    if (!session.ok) redirect("/login?mode=account-notes");
+  } else if (path !== "/login" && !validSession(sessionCookies.get(SESSION_COOKIE)?.value)) {
+    redirect(path === "/notes" ? "/login?mode=account-notes" : "/login");
+  }
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <head>
@@ -45,10 +56,10 @@ export default async function RootLayout({
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
       </head>
       <body>
-        <Sidebar />
-        <KnowFlowShell>
-          {children}
-        </KnowFlowShell>
+        {accountNotes ? <main className="p-4">{children}</main> : <>
+          <Sidebar />
+          <KnowFlowShell>{children}</KnowFlowShell>
+        </>}
       </body>
     </html>
   );
