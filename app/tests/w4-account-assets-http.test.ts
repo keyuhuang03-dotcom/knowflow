@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -517,8 +519,117 @@ test("V1.1 account-owned notes and understandings share the W3 truth with CAS ed
     assert.equal((await assetCall("PATCH", "notes/" + imageNote.id, owner, { expectedRevision: 1, attachmentIds: ids })).status, 409);
     assert.equal((await assetCall("PATCH", "notes/" + imageNote.id, owner, { expectedRevision: 2, attachmentIds: [] })).status, 400);
     const imageHistory = await assetCall("GET", "notes/" + imageNote.id + "/history", owner);
+    assert.equal((await assetCall("POST", "notes", owner, {
+      ...request, body: "正文 ![图片](/uploads/new.png)",
+    }, randomUUID())).status, 400);
+    assert.equal((await assetCall("PATCH", "notes/" + imageNote.id, owner, {
+      expectedRevision: 2, body: "<img src=\"/uploads/new.png\">",
+    })).status, 400);
+    assert.equal((await assetCall("GET", "notes/" + imageNote.id, owner)).json.data.revision, 2);
     assert.deepEqual(imageHistory.json.data.history.map((x: Json) => x.snapshot.attachmentIds), [ids, pageIds]);
     assert.equal(await prisma.attachment.count({ where: { userId: owner.id } }), 6);
+
+    const retainedPath = "understandings/retained?subjectId=" + subject.id + "&nodeId=" + NODE_A;
+    const restore = { subjectId: subject.id, nodeId: NODE_A, expectedRevision: 3 };
+    assert.equal((await assetCall("GET", retainedPath, other)).status, 404);
+    assert.equal((await assetCall("GET", retainedPath, owner)).json.data.revision, 3);
+    assert.equal((await assetCall("POST", "understandings/retained", other, restore)).status, 404);
+    assert.equal((await assetCall("POST", "understandings/retained", owner, { ...restore, expectedRevision: 2 })).status, 409);
+    await prisma.knowledgeNode.update({ where: { id: NODE_A }, data: { bindingClass: "DIRECTORY" } });
+    assert.equal((await assetCall("POST", "understandings", owner, {
+      subjectId: subject.id, nodeIds: [NODE_A], body: "目录不允许新绑定",
+    })).status, 400);
+    assert.equal((await assetCall("POST", "understandings/retained", owner, {
+      assetId: understanding.id, expectedRevision: 3, nodeIds: [NODE_B],
+    })).status, 400);
+    const competingRestores = await Promise.all([
+      assetCall("POST", "understandings/retained", owner, restore),
+      assetCall("POST", "understandings/retained", owner, { assetId: understanding.id, expectedRevision: 3 }),
+    ]);
+    assert.deepEqual(competingRestores.map(result => result.status).sort(), [200, 404]);
+    const restored = competingRestores.find(result => result.status === 200)!;
+    assert.equal(restored.status, 200, JSON.stringify(restored.json));
+    assert.equal(restored.json.data.id, understanding.id);
+    assert.equal(restored.json.data.revision, 4);
+    assert.deepEqual(restored.json.data.nodeIds, [NODE_A]);
+    await prisma.knowledgeNode.update({ where: { id: NODE_A }, data: { bindingClass: "KNOWLEDGE" } });
+    const restorationHistory = (await assetCall("GET", `understandings/${understanding.id}/history`, owner)).json.data.history;
+    assert.deepEqual(restorationHistory.map((entry: Json) => entry.event), ["created", "updated", "deleted", "restored"]);
+    assert.equal((await assetCall("POST", "understandings/retained", owner, restore)).status, 404);
+
+    const counts = () => Promise.all([
+      prisma.accountMistake.count({ where: { userId: owner.id } }),
+      prisma.accountNote.count({ where: { userId: owner.id } }),
+      prisma.accountUnderstanding.count({ where: { userId: owner.id } }),
+    ]);
+    const initial = await counts();
+    const rounds = [];
+    for (let round = 0; round < 10; round++) {
+      const key = randomUUID();
+      const nodeId = `b05-node-${round}`;
+      await prisma.knowledgeNode.create({ data: { id: nodeId, subjectId: subject.id, chapterId: chapter.id, name: nodeId } });
+      const noteBody = { subjectId: subject.id, nodeIds: [nodeId], body: `B05 note ${round}` };
+      const start = performance.now();
+      const timed = async (request: Promise<{ status: number }>) => {
+        const result = await request;
+        return { status: result.status, finishedMs: Math.round(performance.now() - start) };
+      };
+      const result = await Promise.all([
+        timed(mistakeRoute.POST(make("POST", "/api/mistakes", writeHeaders(owner), {
+          title: nodeId, content: "B05 fixture", source: "proofread", confirmed: true,
+          subjectId: subject.id, nodeIds: [nodeId], clientActionId: key,
+        }))),
+        timed(assetCall("POST", "notes", owner, noteBody, key)),
+        timed(assetCall("POST", "understandings", owner, { subjectId: subject.id, nodeId, body: "B05 fixture" })),
+      ]);
+      const final = await counts();
+      rounds.push({ round, key, result, final });
+      if (result.some(entry => entry.status !== 201)) console.log("B05_FAILURE", JSON.stringify(rounds.at(-1)));
+      assert.deepEqual(result.map(entry => entry.status), [201, 201, 201]);
+      assert.deepEqual(final, initial.map(count => count + round + 1));
+      const replay = await assetCall("POST", "notes", owner, noteBody, key);
+      assert.equal(replay.status, 200);
+      assert.equal((await assetCall("POST", "notes", owner, { ...noteBody, body: "changed" }, key)).status, 409);
+      assert.equal((await assetCall("GET", `notes/${replay.json.data.id}`, other)).status, 404);
+      assert.deepEqual(await counts(), final);
+    }
+    console.log("B05_ROUNDS", JSON.stringify(rounds));
+
+    const lockedNote = { subjectId: subject.id, nodeIds: [NODE_A], body: "B05 SQLite timeout fixture" };
+    const lockedKey = randomUUID();
+    const beforeLock = await counts();
+    const [primary] = await prisma.$queryRaw<Array<{ file: string }>>`PRAGMA database_list`;
+    assert.equal(await realpath(primary.file), await realpath(w3Path));
+    const locker = spawn(process.execPath, ["-e", `
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec("BEGIN IMMEDIATE");
+      process.send(require("node:fs").realpathSync(db.prepare("PRAGMA database_list").get().file));
+      process.once("message", () => { db.exec("ROLLBACK"); db.close(); process.disconnect(); });
+    `, w3Path], { stdio: ["ignore", "inherit", "inherit", "ipc"] });
+    const exited = once(locker, "exit");
+    try {
+      const lockPath = await Promise.race([
+        once(locker, "message").then(([path]) => String(path)),
+        exited.then(() => assert.fail("SQLite writer exited before acquiring its lock")),
+      ]);
+      const [lockedFile, prismaFile] = await Promise.all([stat(lockPath), stat(primary.file)]);
+      assert.deepEqual([lockedFile.dev, lockedFile.ino], [prismaFile.dev, prismaFile.ino]);
+      const blocked = await assetCall("POST", "notes", owner, lockedNote, lockedKey);
+      assert.equal(blocked.status, 503);
+      assert.equal(blocked.json.error.code, "DATABASE_BUSY");
+      assert.equal(locker.exitCode, null);
+    } finally {
+      if (locker.connected) locker.send("release");
+      await exited;
+    }
+    assert.deepEqual(await counts(), beforeLock);
+    const recoveredNote = await assetCall("POST", "notes", owner, lockedNote, lockedKey);
+    assert.equal(recoveredNote.status, 201);
+    const replayedNote = await assetCall("POST", "notes", owner, lockedNote, lockedKey);
+    assert.equal(replayedNote.status, 200);
+    assert.equal(replayedNote.json.data.id, recoveredNote.json.data.id);
+    assert.deepEqual(await counts(), [beforeLock[0], beforeLock[1] + 1, beforeLock[2]]);
   } finally {
     closeKnowledgeRuntime();
     await prisma.$disconnect();

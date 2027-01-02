@@ -181,7 +181,7 @@ export async function createOwned(req: Request, userId: string) {
 
       const nodes = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM KnowledgeNode WHERE id IN (${Prisma.join(knowledge.nodeIds)})
-          AND subjectId = ${knowledge.subjectId} AND catalogArchived = 0`;
+          AND subjectId = ${knowledge.subjectId} AND catalogArchived = 0 AND bindingClass = 'KNOWLEDGE'`;
       if (nodes.length !== knowledge.nodeIds.length) {
         throw new ConfirmedMistakeError(400, "INVALID_KNOWLEDGE_NODE", "人工确认的知识点必须属于该学科且未归档");
       }

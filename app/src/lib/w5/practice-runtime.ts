@@ -233,6 +233,19 @@ function openRuntime(): PracticeRuntime {
       if (createHash('sha256').update(row.content).digest('hex') === row.sha256) return row.sha256
     },
     listPracticeSets,
+    listAttempts(owner, after, limit) {
+      const rows = db.prepare(`SELECT item_key AS id,
+        json_extract(payload, '$.setId') AS setId,
+        json_extract(payload, '$.setRevision') AS setRevision,
+        json_extract(payload, '$.revision') AS revision,
+        json_extract(payload, '$.status') AS status,
+        json_extract(payload, '$.createdAt') AS createdAt,
+        json_extract(payload, '$.submittedAt') AS submittedAt
+        FROM practice_document
+        WHERE collection='attempts' AND owner_id=? AND item_key>?
+        ORDER BY item_key LIMIT ?`).all?.(owner, after, limit)
+      return (rows ?? []) as ReturnType<NonNullable<PracticeHandlerDependencies['listAttempts']>>
+    },
     loadMaterialSet,
     resolveAttachment: authority.resolveAttachment,
     transaction,

@@ -77,7 +77,7 @@ function commitCanonical(main,input,owner,jobId,key,job,review,questions,catalog
     allowed=new Set(catalog.prepare('SELECT n.node_id FROM knowledge_version_node n JOIN knowledge_system s ON s.current_version_id=n.version_id WHERE s.subject_id=? AND s.is_active=1 AND n.version_id=?')
       .all(mapping?.subject_key??input.subjectId,input.catalogVersion).map(r=>r.node_id));
   } finally {catalog.close();}
-  const node=main.prepare('SELECT 1 FROM KnowledgeNode WHERE id=? AND subjectId=? AND catalogArchived=0');
+  const node=main.prepare('SELECT 1 FROM KnowledgeNode WHERE id=? AND subjectId=? AND catalogArchived=0 AND bindingClass=\'KNOWLEDGE\'');
   if(input.items.some(i=>i.nodeIds.some(n=>!allowed.has(n)||!node.get(n,input.subjectId)))) return fail(409,'CATALOG_SCOPE_INVALID');
   const content=questions.map(q=>q.units.map(u=>[u.prompt,u.latex,u.answer,u.reasoning].filter(Boolean).join('\n')).join('\n\n'));
   if(content.some(c=>!c.trim()||c.length>16000)) return fail(400,'INVALID_REQUEST');

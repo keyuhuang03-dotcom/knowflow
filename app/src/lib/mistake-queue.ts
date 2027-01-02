@@ -44,7 +44,7 @@ export async function runWorkerOnce(owner = randomUUID(), leaseMs = 90000) {
   try {
     const item = await prisma.mistakeItem.findUniqueOrThrow({ where: { id: job.mistakeId }, include: { subject: true, linkedNodes: true } });
     if (item.inputVersion !== job.inputVersion) return true;
-    const allNodes = await prisma.knowledgeNode.findMany({ where: { catalogArchived: false, ...(item.subjectId ? { subjectId: item.subjectId } : {}) }, include: { chapter: true, subject: true } });
+    const allNodes = await prisma.knowledgeNode.findMany({ where: { catalogArchived: false, bindingClass: "KNOWLEDGE", ...(item.subjectId ? { subjectId: item.subjectId } : {}) }, include: { chapter: true, subject: true } });
     const nodes = allNodes.filter(n => textbookForNode(n.subject, n.subjectPart));
     let checkpoint;
     try {
@@ -78,7 +78,7 @@ export async function runWorkerOnce(owner = randomUUID(), leaseMs = 90000) {
       if (!applied.count) return;
       const current = await tx.mistakeItem.findUnique({ where: { id: item.id } });
       if (!current || current.inputVersion !== job.inputVersion) return;
-      const activeLinks = await tx.knowledgeNode.findMany({ where: { id: { in: links.map(n => n.id) }, catalogArchived: false } });
+      const activeLinks = await tx.knowledgeNode.findMany({ where: { id: { in: links.map(n => n.id) }, catalogArchived: false, bindingClass: "KNOWLEDGE" } });
       const activeRecommendations = result.recommendations.filter(r => activeLinks.some(n => n.id === r.nodeId));
       await tx.mistakeItem.update({ where: { id: item.id }, data: {
         content: result.analysis.question, aiAnalysis: JSON.stringify({ ...preserveSelfReport(result.analysis, current.aiAnalysis), recommendations: activeRecommendations }), errorReason: result.analysis.errorReason,

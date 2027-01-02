@@ -1,3 +1,5 @@
+import { approvedReview, type QuestionReview } from "@/lib/w5/practice-review";
+import { getMaterialRuntime } from "@/lib/w5/material-runtime";
 import os from "node:os";
 import { prisma } from "@/lib/prisma";
 import { getKnowledgeRuntime } from "@/lib/w4/runtime";
@@ -5,29 +7,21 @@ import { defaultBrowser } from "@/lib/w5/practice-runtime";
 import { renderHtmlPdf } from "@/lib/w5/pdf-renderer.mjs";
 import {
   compileReviewSheet, ReviewSheetFailure, type ReviewCatalogNode, type ReviewMistakeSource,
-  type ReviewNoteSource, type ReviewSheetAnswer, type ReviewSheetPreview, type ReviewSheetSelection,
+  type ReviewNoteSource, type ReviewSheetPreview, type ReviewSheetSelection,
   type ReviewSheetSource, type ReviewUnderstandingSource,
 } from "./core";
 import { renderReviewSheetHtml } from "./html";
-import { getActivePracticeProtection } from "@/lib/w5/practice-access";
+import { collectActivePracticeProtection } from "@/lib/w5/practice-access";
+import { GET as readAttachment } from "@/app/api/v1/attachments/[attachmentId]/content/route";
+import { createHash } from "node:crypto";
+import sharp from "sharp";
+
+const pdfImages = new WeakMap<ReviewSheetPreview, Map<string, string>>();
 
 type Row = Record<string, unknown>;
 const unavailable = (message = "当前权威知识库或个人资产来源暂不可用") =>
   new ReviewSheetFailure(503, "REVIEW_SHEET_SOURCE_UNAVAILABLE", message);
 const iso = (value: Date | string) => value instanceof Date ? value.toISOString() : new Date(value).toISOString();
-
-function answerFromHistory(snapshot: string): ReviewSheetAnswer | undefined {
-  let parsed: unknown;
-  try { parsed = JSON.parse(snapshot); } catch { return undefined; }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-  const record = parsed as Record<string, unknown>;
-  const raw = record.originalAnswer;
-  const originalAnswer = raw && typeof raw === "object" && !Array.isArray(raw) &&
-    typeof (raw as Record<string, unknown>).text === "string" ? String((raw as Record<string, unknown>).text) : "";
-  const explanation = typeof record.judgmentRationale === "string" ? record.judgmentRationale : "";
-  if (!originalAnswer.trim() && !explanation.trim()) return undefined;
-  return { originalAnswer, explanation };
-}
 
 /**
  * Reads the current PUBLISHED W4 snapshot (SELECT only) and canonical W3 Prisma assets.
@@ -77,7 +71,9 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
     const [noteRows, understandingRows, mistakeRows] = await Promise.all([
       prisma.accountNote.findMany({
         where: { userId: owner, subjectId: canonicalW3SubjectId, deletedAt: null },
-        include: { nodeLinks: { select: { nodeId: true } } },
+        include: { nodeLinks: { select: { nodeId: true } }, attachments: {
+          orderBy: { position: "asc" }, select: { attachmentId: true, attachment: { select: { sha256: true, mimeType: true } } },
+        } },
       }),
       prisma.accountUnderstanding.findMany({
         where: { userId: owner, subjectId: canonicalW3SubjectId, deletedAt: null },
@@ -88,43 +84,64 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
         include: { nodeLinks: { select: { nodeId: true } } },
       }),
     ]);
-    const notes: ReviewNoteSource[] = noteRows.filter((row) => typeof row.body === "string" && row.body.trim()).map((row) => ({
+    const notes: ReviewNoteSource[] = noteRows.filter((row) => row.body.trim() || row.attachments.length).map((row) => ({
       id: row.id, revision: row.revision, title: row.title, body: row.body, createdAt: iso(row.createdAt),
       linkedNodeIds: row.nodeLinks.map((link) => link.nodeId),
+      images: row.attachments.map(({ attachmentId, attachment }) => ({ attachmentId, ...attachment })),
     }));
     const understandings: ReviewUnderstandingSource[] = understandingRows
       .filter((row) => typeof row.body === "string" && row.body.trim()).map((row) => ({
         id: row.id, revision: row.revision, nodeId: row.nodeId, body: row.body, createdAt: iso(row.createdAt),
       }));
-    const protection = await getActivePracticeProtection(owner);
+    const protection = collectActivePracticeProtection(owner);
     const visibleMistakeRows = mistakeRows.filter((row) => !protection.mistakeIds.has(row.id));
     const mistakes: ReviewMistakeSource[] = visibleMistakeRows.map((row) => ({
       id: row.id, revision: row.revision, title: row.title, content: row.content,
       userNote: row.userNote, createdAt: iso(row.createdAt),
       linkedNodeIds: row.nodeLinks.map((link) => link.nodeId),
     }));
-    // Only the immutable revision-1 W5 return receipt has signed answer/explanation semantics.
-    // If the current mistake was later edited, its current title/content still wins; the old
-    // receipt is never rewritten or silently substituted for current content.
-    const history = await prisma.accountMistakeHistory.findMany({
+    const storage = getMaterialRuntime().storage.db;
+    const row = storage.prepare(
+      "SELECT payload FROM practice_document WHERE collection='setHeads' AND owner_id=? AND item_key='question-reviews'"
+    ).get(owner) as {payload: string} | undefined;
+    const reviews: QuestionReview[] = row ? JSON.parse(row.payload) : [];
+    const aiOrigins = await prisma.accountMistakeHistory.findMany({
       where: {
-        userId: owner, revision: 1, event: "w5-mistake-return",
-        mistakeId: { in: visibleMistakeRows.map((row) => row.id) },
+        userId: owner,
+        revision: 1,
+        event: "ai-batch-confirmed",
+        mistakeId: { in: mistakes.map(({ id }) => id) },
       },
-      select: { mistakeId: true, snapshot: true },
+      select: { mistakeId: true },
     });
-    const answers = new Map<string, ReviewSheetAnswer>();
-    for (const row of history) {
-      const answer = answerFromHistory(row.snapshot);
-      if (answer) answers.set(row.mistakeId, answer);
-    }
+    const aiMistakeIds = new Set(aiOrigins.map(({ mistakeId }) => mistakeId));
+    const figureMetadata = storage.prepare(
+      "SELECT mime_type AS mimeType FROM w5_material_image WHERE owner_id = ? AND id = ? AND sha256 = ?",
+    );
     for (const mistake of mistakes) {
-      const answer = answers.get(mistake.id);
-      if (answer) mistake.answer = answer;
+      // Legacy AI batch bodies flattened the stem, answer and reasoning into the same text.
+      // Only explicitly structured edits can be projected without guessing their boundaries.
+      if (aiMistakeIds.has(mistake.id) && !mistake.content.trimStart().startsWith("{")) {
+        mistake.content = "";
+      }
+      const approval = approvedReview(reviews, {kind:"mistake",id:mistake.id,revision:mistake.revision});
+      if (approval?.figures?.length) {
+        const hashes = new Map(approval.figures.map(figure => [figure.id, figure.sha256]));
+        const imageIds = new Set((approval.blocks ?? []).filter(block => block.kind === "image").map(block => block.value));
+        mistake.images = [...imageIds].map(attachmentId => {
+          const sha256 = hashes.get(attachmentId) ?? "";
+          const image = figureMetadata.get(owner, attachmentId, sha256) as { mimeType: string } | undefined;
+          return { attachmentId, sha256, mimeType: image?.mimeType ?? "" };
+        });
+      }
+      if (approval?.referenceText?.trim()) {
+        mistake.answer = { originalAnswer: approval.referenceText, explanation: "" };
+      }
     }
+    const finalProtection = collectActivePracticeProtection(owner);
     return {
       subjectId: canonicalW3SubjectId, catalogVersionId: String(system.currentVersionId),
-      catalogVersion: Number(system.catalogVersion), nodes: catalogNodes, notes, understandings, mistakes,
+      catalogVersion: Number(system.catalogVersion), nodes: catalogNodes, notes, understandings, mistakes: mistakes.filter((row) => !finalProtection.mistakeIds.has(row.id)),
     };
   } catch (error) {
     if (error instanceof ReviewSheetFailure) throw error;
@@ -132,16 +149,55 @@ export async function loadReviewSheetSource(owner: string, requestedSubjectId: s
   }
 }
 
-export async function readReviewSheet(owner: string, selection: ReviewSheetSelection): Promise<ReviewSheetPreview> {
+export async function readReviewSheet(owner: string, selection: ReviewSheetSelection, request: Request): Promise<ReviewSheetPreview> {
   const source = await loadReviewSheetSource(owner, selection.subjectId);
   // compileReviewSheet validates node IDs against this exact current PUBLISHED snapshot.
-  return compileReviewSheet(source, selection);
+  const protection = collectActivePracticeProtection(owner);
+  const preview = compileReviewSheet({ ...source, mistakes: source.mistakes.filter(({ id }) => !protection.mistakeIds.has(id)) }, selection);
+  const images = new Map<string, string>();
+  let total = 0;
+  for (const section of preview.sections) for (const block of section.blocks) for (const image of block.images ?? []) {
+    if (!["image/png", "image/jpeg", "image/webp"].includes(image.mimeType)) {
+      throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID", "所选笔记含不支持的图片格式");
+    }
+    const response = await readAttachment(new Request(request.url, { headers: request.headers }),
+      { params: Promise.resolve({ attachmentId: image.attachmentId }) });
+    if (!response.ok) {
+      throw new ReviewSheetFailure(response.status === 409 ? 409 : 422, "REVIEW_SHEET_SELECTION_INVALID",
+        response.status === 409 ? "练习进行中，所选笔记的图片暂不可访问" : "所选笔记的图片缺失、损坏或不可访问");
+    }
+    const length = Number(response.headers.get("content-length"));
+    total += length;
+    if (!Number.isSafeInteger(length) || length < 1 || total > 16 * 1024 * 1024) {
+      await response.body?.cancel();
+      throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID", "所选笔记图片总量超过 16 MiB");
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length !== length || response.headers.get("content-type") !== image.mimeType ||
+        createHash("sha256").update(bytes).digest("hex") !== image.sha256) {
+      throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID", "所选笔记图片已变化或损坏");
+    }
+    try {
+      await sharp(bytes, { limitInputPixels: 16_000_000, failOn: "error" }).stats();
+    } catch {
+      throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID", "所选笔记的图片无法解码或像素超限");
+    }
+    if (selection.sourceDigest) images.set(image.attachmentId, `data:${image.mimeType};base64,${bytes.toString("base64")}`);
+  }
+  const current = collectActivePracticeProtection(owner);
+  if (preview.sections.some(section => section.blocks.some(block =>
+    (block.type === "MISTAKE" && block.assetId && current.mistakeIds.has(block.assetId)) ||
+    block.images?.some(image => current.attachmentIds.has(image.attachmentId))))) {
+    throw new ReviewSheetFailure(409, "REVIEW_SHEET_SELECTION_INVALID", "练习进行中，所选资源暂不可访问");
+  }
+  pdfImages.set(preview, images);
+  return preview;
 }
 
 /** Renders the exact preview just read for this request; it never reuses stored content. */
 export async function generateReviewSheetPdf(preview: ReviewSheetPreview): Promise<Buffer> {
   try {
-    return await renderHtmlPdf(renderReviewSheetHtml(preview), { browser: defaultBrowser(), tempRoot: os.tmpdir() });
+    return await renderHtmlPdf(renderReviewSheetHtml(preview, pdfImages.get(preview)), { browser: defaultBrowser(), tempRoot: os.tmpdir() });
   } catch (error) {
     console.error("[review-sheet-pdf]", error instanceof Error ? error.message : "render failed");
     throw unavailable("复习单生成服务暂不可用，请稍后重试");

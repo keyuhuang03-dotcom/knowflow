@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
+import { hasInlineNoteImage } from "./note-body";
 import { prisma } from "./prisma";
 import { getKnowledgeRuntime } from "./w4/runtime";
 import { readBounded } from "./request-guard";
@@ -119,7 +120,7 @@ async function assertNodes(tx: Tx, subjectId: string, nodeIds: string[]) {
   if (!nodeIds.length) return;
   const rows = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT id FROM KnowledgeNode WHERE id IN (${Prisma.join(nodeIds)})
-      AND subjectId = ${subjectId} AND catalogArchived = 0`;
+      AND subjectId = ${subjectId} AND catalogArchived = 0 AND bindingClass = 'KNOWLEDGE'`;
   if (rows.length !== nodeIds.length) {
     fail(400, "INVALID_KNOWLEDGE_NODE", "nodes must belong to the owning subject and not be archived");
   }
@@ -187,7 +188,7 @@ async function listAll(userId: string, subjectId: string) {
     ...mistakes.filter((row) => !protection.mistakeIds.has(row.id))
       .map(async (row) => publicAsset("mistake", row, await mistakeLinks(prisma, row.id))),
     ...notes.map(async (row) => publicAsset("note", row, await noteLinks(prisma, row.id), await noteAttachments(prisma, row.id, userId))),
-    ...understandings.map((row) => publicAsset("understanding", row, [String(row.nodeId)])),
+    ...understandings.map(async (row) => publicAsset("understanding", row, await understandingLinks(prisma, row.id))),
   ]);
   return assets;
 }
@@ -240,6 +241,7 @@ async function createNote(userId: string, input: Record<string, unknown>, key: s
         return { row, nodeIds: await noteLinks(tx, row.id), attachmentIds: await noteAttachments(tx, row.id, userId), replayed: true };
       }
     }
+    if (hasInlineNoteImage(body)) fail(400, "INVALID_REQUEST", "attach images separately from the note body");
     const subjectId = await assertSubject(tx, input.subjectId);
     await assertNodes(tx, subjectId, nodeIds);
     await assertNoteAttachments(tx, userId, attachmentIds);
@@ -276,6 +278,10 @@ async function patchNote(userId: string, id: string, input: Record<string, unkno
     const oldLinks = await noteLinks(tx, id);
     const nextTitle = hasTitle ? patchTitle : active.title;
     const nextBody = hasBody ? patchBody : active.body;
+    if (hasBody && nextBody !== active.body &&
+        (hasInlineNoteImage(active.body ?? "") || hasInlineNoteImage(nextBody ?? ""))) {
+      fail(400, "INVALID_REQUEST", "attach images separately from the note body");
+    }
     const nextLinks = patchLinks ?? oldLinks;
     const oldAttachments = await noteAttachments(tx, id, userId);
     const nextAttachments = patchAttachments ?? oldAttachments;
@@ -305,51 +311,128 @@ async function patchNote(userId: string, id: string, input: Record<string, unkno
   return Response.json({ data: publicAsset("note", result.row, result.links, result.attachmentIds), replayed: result.replay });
 }
 
+async function understandingLinks(tx: Tx, id: string) {
+  const rows = await tx.$queryRaw<{nodeId: string}[]>`SELECT nodeId FROM AccountUnderstandingNode WHERE understandingId=${id} ORDER BY nodeId`;
+  return rows.map(row => row.nodeId);
+}
+
+async function replaceUnderstandingLinks(tx: Tx, id: string, nodeIds: string[]) {
+  await tx.$executeRaw`DELETE FROM AccountUnderstandingNode WHERE understandingId=${id}`;
+  for (const nodeId of nodeIds) {
+    await tx.$executeRaw`INSERT INTO AccountUnderstandingNode(understandingId,nodeId) VALUES (${id},${nodeId})`;
+  }
+}
+
+function understandingNodeIds(input: Record<string, unknown>) {
+  if (input.nodeIds === undefined && input.nodeId === undefined) return undefined;
+  const nodes = nodeIdsOf(input.nodeIds ?? [input.nodeId], true)!;
+  if (!nodes.length) fail(400, "INVALID_KNOWLEDGE_NODE", "at least one node is required");
+  const first = Array.isArray(input.nodeIds) ? input.nodeIds[0] : input.nodeId;
+  if (input.nodeId !== undefined && input.nodeId !== first) {
+    fail(400, "INVALID_KNOWLEDGE_NODE", "nodeId must match the first element of nodeIds");
+  }
+  return [String(first), ...nodes.filter(id => id !== first)];
+}
+
 async function createUnderstanding(userId: string, input: Record<string, unknown>) {
   const body = bodyOf(input.body);
+  const nodes = understandingNodeIds(input);
+  if (!nodes?.length) fail(400, "INVALID_KNOWLEDGE_NODE", "at least one node is required");
+  const anchor = nodes[0];
   const row = await prisma.$transaction(async (tx) => {
     const subjectId = await assertSubject(tx, input.subjectId);
-    if (typeof input.nodeId !== "string" || !safeId.test(input.nodeId)) {
-      fail(400, "INVALID_KNOWLEDGE_NODE", "nodeId is required");
-    }
-    await assertNodes(tx, subjectId, [input.nodeId]);
+    await assertNodes(tx, subjectId, nodes);
     const prior = await tx.$queryRaw<Array<{ id: string; deletedAt: Date | null }>>`
-      SELECT id,deletedAt FROM AccountUnderstanding WHERE userId=${userId} AND nodeId=${input.nodeId}`;
+      SELECT id,deletedAt FROM AccountUnderstanding WHERE userId=${userId} AND nodeId=${anchor}`;
     if (prior.length) {
       fail(409, prior[0].deletedAt ? "HISTORY_RETAINED" : "ASSET_ALREADY_EXISTS",
         prior[0].deletedAt ? "deleted understanding is retained; it cannot be recreated" : "understanding already exists for this node; edit it with expectedRevision");
     }
     const [created] = await tx.$queryRaw<Row[]>`INSERT INTO AccountUnderstanding
       (id,userId,subjectId,nodeId,body,createdAt,updatedAt,revision)
-      VALUES (${randomUUID()},${userId},${subjectId},${input.nodeId},${body},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,1)
+      VALUES (${randomUUID()},${userId},${subjectId},${anchor},${body},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,1)
       RETURNING *`;
-    await history(tx, "understanding", created, [input.nodeId], "created");
+    await replaceUnderstandingLinks(tx, created.id, nodes);
+    await history(tx, "understanding", created, nodes, "created");
     return created;
   });
-  return Response.json({ data: publicAsset("understanding", row, [String(input.nodeId)]) }, { status: 201 });
+  return Response.json({ data: publicAsset("understanding", row, [...nodes].sort()) }, { status: 201 });
 }
 
 async function patchUnderstanding(userId: string, id: string, input: Record<string, unknown>) {
   const expectedRevision = revisionOf(input);
-  if (!Object.hasOwn(input, "body")) fail(400, "INVALID_REQUEST", "body is required for understanding edits");
-  const body = bodyOf(input.body);
+  const requested = understandingNodeIds(input);
+  if (!Object.hasOwn(input, "body") && !requested) fail(400, "INVALID_REQUEST", "body or nodes are required");
   const result = await prisma.$transaction(async (tx) => {
     const active = await aliveUnderstanding(tx, userId, id);
     if (active.revision !== expectedRevision) conflict("understanding");
-    if (body === active.body) return { row: active, replay: true };
+    const body = Object.hasOwn(input, "body") ? bodyOf(input.body) : String(active.body);
+    const before = await understandingLinks(tx, id);
+    const nodes = input.nodeIds !== undefined && requested ? [...requested].sort() : before;
+    if (input.nodeIds === undefined && requested && requested[0] !== active.nodeId) {
+      fail(409, "INVALID_KNOWLEDGE_NODE", "the legacy anchor must be retained");
+    }
+    if (requested && !nodes.includes(String(active.nodeId))) {
+      fail(409, "INVALID_KNOWLEDGE_NODE", "the legacy anchor must be retained");
+    }
+    if (requested) await assertNodes(tx, active.subjectId!, nodes.filter(node => !before.includes(node)));
+    const changed = JSON.stringify(before) !== JSON.stringify(nodes);
+    if (body === active.body && !changed) return { row: active, nodes, replay: true };
     const [updated] = await tx.$queryRaw<Row[]>`UPDATE AccountUnderstanding SET
       body=${body},updatedAt=CURRENT_TIMESTAMP,revision=revision+1
       WHERE id=${id} AND userId=${userId} AND deletedAt IS NULL AND revision=${expectedRevision}
       RETURNING *`;
     if (!updated) conflict("understanding");
-    const nodeId = String((active as Row & { nodeId: string }).nodeId);
-    await history(tx, "understanding", updated, [nodeId], "updated");
-    return { row: updated, nodeId, replay: false };
+    if (changed) await replaceUnderstandingLinks(tx, id, nodes);
+    await history(tx, "understanding", updated, nodes, "updated");
+    return { row: updated, nodes, replay: false };
   });
   return Response.json({
-    data: publicAsset("understanding", result.row, [result.nodeId ?? String((result.row as Row & { nodeId: string }).nodeId)]),
+    data: publicAsset("understanding", result.row, result.nodes),
     replayed: result.replay,
   });
+}
+
+async function retainedUnderstanding(userId: string, subjectId: unknown, nodeId: unknown, restore?: Record<string, unknown>) {
+  const assetId = restore?.assetId;
+  if (restore && Object.keys(restore).some((key) => !["assetId", "subjectId", "nodeId", "expectedRevision"].includes(key))) {
+    fail(400, "INVALID_REQUEST", "restore does not accept asset or association edits");
+  }
+  if (assetId === undefined && (typeof subjectId !== "string" || !safeId.test(subjectId) || typeof nodeId !== "string" || !safeId.test(nodeId))) {
+    fail(400, "INVALID_REQUEST", "subjectId and nodeId are required");
+  }
+  if (assetId !== undefined && (typeof assetId !== "string" || !safeId.test(assetId) || nodeId !== undefined || subjectId !== undefined)) {
+    fail(400, "INVALID_REQUEST", "provide assetId alone or the legacy subjectId and nodeId");
+  }
+  const result = await prisma.$transaction(async (tx) => {
+    const [retained] = assetId === undefined ? await tx.$queryRaw<Row[]> `SELECT * FROM AccountUnderstanding
+      WHERE userId=${userId} AND subjectId=${subjectId} AND nodeId=${nodeId} AND deletedAt IS NOT NULL`
+      : await tx.$queryRaw<Row[]>`SELECT * FROM AccountUnderstanding WHERE userId=${userId} AND id=${assetId} AND deletedAt IS NOT NULL`;
+    if (!retained) fail(404, "RESOURCE_NOT_FOUND", "retained understanding not found");
+    const nodes = await understandingLinks(tx, retained.id);
+    if (!restore) return { row: retained, nodes };
+    const expectedRevision = revisionOf(restore);
+    if (retained.revision !== expectedRevision) conflict("understanding");
+    // A restore only reactivates the exact associations frozen at deletion.
+    // Current binding rules still apply to creation and to any added links.
+    const [deletion] = await tx.$queryRaw<{ snapshot: string }[]> `SELECT snapshot FROM AccountUnderstandingHistory
+      WHERE understandingId=${retained.id} AND userId=${userId} AND revision=${expectedRevision} AND event='deleted' AND json_valid(snapshot)`;
+    const snapshot = deletion ? JSON.parse(deletion.snapshot) as Record<string, unknown> | null : null;
+    if (snapshot?.id !== retained.id || snapshot.userId !== userId || snapshot.subjectId !== retained.subjectId ||
+        snapshot.revision !== expectedRevision || !retained.nodeId || !nodes.includes(retained.nodeId) ||
+        !Array.isArray(snapshot.knowledgeNodeIds) ||
+        JSON.stringify([...snapshot.knowledgeNodeIds].sort()) !== JSON.stringify(nodes)) {
+      fail(409, "REVISION_CONFLICT", "retained associations do not match the deletion revision");
+    }
+    const [updated] = await tx.$queryRaw<Row[]> `UPDATE AccountUnderstanding
+      SET deletedAt=NULL, updatedAt=CURRENT_TIMESTAMP, revision=revision+1
+      WHERE id=${retained.id} AND userId=${userId} AND revision=${expectedRevision} AND deletedAt IS NOT NULL
+      RETURNING *`;
+    if (!updated) conflict("understanding");
+    await history(tx, "understanding", updated, nodes, "restored");
+    return { row: updated, nodes };
+  });
+  return Response.json({ data: publicAsset("understanding", result.row, result.nodes) });
 }
 
 async function relinkMistake(userId: string, id: string, input: Record<string, unknown>) {
@@ -383,7 +466,7 @@ async function softDelete(userId: string, kind: "note" | "understanding", id: st
   const result = await prisma.$transaction(async (tx) => {
     const active = kind === "note" ? await aliveNote(tx, userId, id) : await aliveUnderstanding(tx, userId, id);
     if (active.revision !== expectedRevision) conflict(kind);
-    const links = kind === "note" ? await noteLinks(tx, id) : [String((active as Row & { nodeId: string }).nodeId)];
+    const links = kind === "note" ? await noteLinks(tx, id) : await understandingLinks(tx, id);
     const updated = kind === "note"
       ? (await tx.$queryRaw<Row[]>`UPDATE AccountNote SET deletedAt=CURRENT_TIMESTAMP,
           updatedAt=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=${id} AND userId=${userId}
@@ -406,7 +489,7 @@ async function getAsset(userId: string, kind: Kind, id: string) {
       "Practice is in progress; answer-bearing resources are unavailable until formal submit or abandon.");
   }
   const links = kind === "mistake" ? await mistakeLinks(prisma, id)
-    : kind === "note" ? await noteLinks(prisma, id) : [String((value as Row & { nodeId: string }).nodeId)];
+    : kind === "note" ? await noteLinks(prisma, id) : await understandingLinks(prisma, id);
   if (kind === "mistake" && collectActivePracticeProtection(userId).mistakeIds.has(id)) {
     fail(409, "PRACTICE_RESOURCE_PROTECTED", "Practice is in progress");
   }
@@ -459,7 +542,10 @@ export async function handleAccountAssetRequest(request: Request, userId: string
     if (segments.length === 0 && method === "GET") {
       const subjectId = url.searchParams.get("subjectId");
       if (!subjectId) fail(400, "INVALID_SUBJECT", "subjectId is required");
-      return Response.json({ data: { subjectId, assets: await listAll(userId, subjectId) } });
+      const nodeId = url.searchParams.get("nodeId");
+      if (nodeId !== null && !safeId.test(nodeId)) fail(400, "INVALID_KNOWLEDGE_NODE", "nodeId is invalid");
+      const assets = await listAll(userId, subjectId);
+      return Response.json({ data: { subjectId, assets: nodeId === null ? assets : assets.filter(asset => asset.nodeIds.includes(nodeId)) } });
     }
     if (segments[0] === "notes") {
       if (segments.length === 1 && method === "POST") return await createNote(userId, await readObject(request), request.headers.get("idempotency-key"));
@@ -469,6 +555,13 @@ export async function handleAccountAssetRequest(request: Request, userId: string
       if (segments.length === 2 && method === "GET") return await getAsset(userId, "note", segments[1]);
     }
     if (segments[0] === "understandings") {
+      if (segments.length === 2 && segments[1] === "retained") {
+        if (method === "GET") return await retainedUnderstanding(userId, url.searchParams.get("subjectId"), url.searchParams.get("nodeId"));
+        if (method === "POST") {
+          const input = await readObject(request);
+          return await retainedUnderstanding(userId, input.subjectId, input.nodeId, input);
+        }
+      }
       if (segments.length === 1 && method === "POST") return await createUnderstanding(userId, await readObject(request));
       if (segments.length === 2 && method === "PATCH") return await patchUnderstanding(userId, segments[1], await readObject(request));
       if (segments.length === 2 && method === "DELETE") return await softDelete(userId, "understanding", segments[1], await readObject(request));

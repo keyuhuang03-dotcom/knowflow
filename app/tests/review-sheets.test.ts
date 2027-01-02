@@ -51,6 +51,76 @@ const failure = (code: string, status: number) => (error: unknown) => {
   return true;
 };
 
+test("image-only notes preserve image order and bind images to the preview digest", () => {
+  const fixture = source();
+  const note = fixture.notes[0];
+  note.body = "";
+  note.images = ["first", "second"].map(attachmentId => ({ attachmentId, sha256: attachmentId, mimeType: "image/png" }));
+  const selected = selection({ contentTypes: ["NOTES"], assets: { noteIds: [note.id] } });
+  const preview = compileReviewSheet(fixture, selected);
+  const block = preview.sections.flatMap(section => section.blocks).find(item => item.assetId === note.id);
+  assert.deepEqual(block?.images?.map(image => image.attachmentId), ["first", "second"]);
+  assert.throws(() => renderReviewSheetHtml(preview), /Verified print image/);
+  const images = new Map([["first", "data:image/png;base64,AAAA"], ["second", "data:image/png;base64,BBBB"]]);
+  assert.match(renderReviewSheetHtml(preview, images), /AAAA[\s\S]*BBBB/);
+  assert.match(renderReviewSheetHtml(preview, images), /img-src data:/);
+  note.images.reverse();
+  assert.notEqual(compileReviewSheet(fixture, selected).sourceDigest, preview.sourceDigest);
+});
+
+test("approved mistake figures are printed without answers and affect the digest", () => {
+  const fixture = source();
+  const selected = selection({ contentTypes: ["MISTAKES"], assets: { mistakeIds: ["mistake-one"] } });
+  const without = compileReviewSheet(fixture, selected);
+  fixture.mistakes[0].images = [{ attachmentId: "approved", sha256: "fixture", mimeType: "image/png" }];
+  const preview = compileReviewSheet(fixture, selected);
+  assert.notEqual(preview.sourceDigest, without.sourceDigest);
+  const html = renderReviewSheetHtml(preview, new Map([["approved", "data:image/png;base64,AAAA"]]));
+  assert.match(html, /计算左极限。[\s\S]*data:image\/png;base64,AAAA/);
+  assert.doesNotMatch(html, /先化简再求值。/);
+});
+
+test("structured mistakes render ordered prompts and formulas without raw answers or private metadata", () => {
+  const fixture = source();
+  fixture.mistakes[0].content = JSON.stringify({
+    units: [
+      { prompt: "第一小题", latex: "x^2", answer: "PRIVATE_UNIT_ANSWER" },
+      { prompt: "第二小题", latex: "\\frac{1}{x}", reasoning: "PRIVATE_REASONING" },
+    ],
+    originalAttachmentId: "PRIVATE_ATTACHMENT",
+  });
+  const preview = compileReviewSheet(fixture, selection({ contentTypes: ["MISTAKES"] }));
+  const html = renderReviewSheetHtml(preview);
+  assert.match(html, /第一小题[\s\S]*第二小题/);
+  assert.match(html, /katex/);
+  assert.doesNotMatch(JSON.stringify(preview) + html, /PRIVATE_/);
+});
+
+test("ambiguous structured mistakes reject the whole export", () => {
+  for (const unit of [
+    { prompt: { text: "stem", answer: "private" }, latex: "x" },
+    { prompt: "stem", latex: ["x"] },
+    { prompt: "stem", nested: { attachmentId: "private" } },
+  ]) {
+    const fixture = source();
+    fixture.mistakes[0].content = JSON.stringify({ units: [{ prompt: "valid first unit" }, unit] });
+    assert.throws(() => compileReviewSheet(fixture, selection({ contentTypes: ["MISTAKES"] })),
+      failure("REVIEW_SHEET_SELECTION_INVALID", 422));
+  }
+});
+
+test("approved answers without explanations disclose the gap only in answer layouts", () => {
+  const fixture = source();
+  fixture.mistakes[0].answer = { originalAnswer: "1", explanation: "" };
+  for (const answerPlacement of ["AFTER_EACH_QUESTION", "AT_END"]) {
+    const preview = compileReviewSheet(fixture, selection({ answerPlacement }));
+    assert.ok(preview.warnings.some(warning => warning.assetId === "mistake-one" && warning.message.includes("暂无已确认解析")));
+    assert.match(renderReviewSheetHtml(preview), /暂无已确认解析/);
+  }
+  const preview = compileReviewSheet(fixture, selection({ contentTypes: ["MISTAKES"] }));
+  assert.doesNotMatch(renderReviewSheetHtml(preview), /暂无已确认解析/);
+});
+
 test("review sheet request is strict, normalized and rejects owner, unknown and malformed fields", () => {
   const parsed = selection();
   assert.equal(parsed.title, "期末 复习单");

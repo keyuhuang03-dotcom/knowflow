@@ -228,9 +228,10 @@ function readCanonicalAssetsFromW3(userId: string, subjectId: string) {
     }
     const understandings = db.prepare(`SELECT id, nodeId, body FROM AccountUnderstanding
       WHERE userId = ? AND subjectId = ? AND deletedAt IS NULL ORDER BY createdAt, id`).all(userId, subjectId);
+    const understandingLinks = db.prepare("SELECT nodeId FROM AccountUnderstandingNode WHERE understandingId=? ORDER BY nodeId");
     for (const row of understandings) {
       if (typeof row.body !== "string" || !row.body.trim()) continue;
-      assets.push({ id: String(row.id), kind: "understanding", nodeIds: [String(row.nodeId)], text: row.body });
+      assets.push({ id: String(row.id), kind: "understanding", nodeIds: understandingLinks.all(row.id).map(link => String(link.nodeId)), text: row.body });
     }
     return assets;
   } finally {

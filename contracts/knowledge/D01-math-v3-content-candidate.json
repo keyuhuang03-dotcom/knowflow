@@ -1,0 +1,268 @@
+{
+  "publicationAllowed": false,
+  "titleCandidate": "高等数学 · 函数、极限与连续",
+  "frozenVersionId": "kv_02454820c91d4925b0a16e4e",
+  "manuscriptSha256": "48d705785e84f318e256f9a10646fc82507fe7a944acadb80c5bd178bef1e799",
+  "nodes": [
+    {
+      "id": "math.hmath.ch01",
+      "parentId": null,
+      "title": "第一章 函数、极限、连续",
+      "order": 10,
+      "definition": "",
+      "formula": ""
+    },
+    {
+      "id": "math.fn",
+      "parentId": "math.hmath.ch01",
+      "title": "函数",
+      "order": 10,
+      "definition": "",
+      "formula": ""
+    },
+    {
+      "id": "math.fn.concept",
+      "parentId": "math.fn",
+      "title": "函数的概念与常见函数",
+      "order": 10,
+      "definition": "函数把定义域中的每个输入唯一映射到一个输出。实际值域是所有输出的集合。常见初等函数包括幂、指数、对数、三角和反三角函数；逐一按实数定义域使用。\n\n$f:D\\to\\mathbb R,\\quad f(D)=\\{f(x):x\\in D\\}$。",
+      "formula": "f:D\\to\\mathbb R,\\quad f(D)=\\{f(x):x\\in D\\}"
+    },
+    {
+      "id": "math.fn.properties",
+      "parentId": "math.fn",
+      "title": "函数的性质",
+      "order": 20,
+      "definition": "有界性、单调性、周期性和奇偶性描述的是函数在给定定义域或指定区间上的整体行为。单调递增与严格递增在本单元分别用非严格和严格不等式表达。\n\n$|f(x)|\\le M$ 对全部 $x\\in I$ 成立表示在 $I$ 上有界；非减满足 $x_1<x_2\\Rightarrow f(x_1)\\le f(x_2)$。",
+      "formula": "\\begin{gathered}|f(x)|\\le M\\\\x_1<x_2\\Rightarrow f(x_1)\\le f(x_2)\\end{gathered}"
+    },
+    {
+      "id": "math.fn.criteria",
+      "parentId": "math.fn.properties",
+      "title": "有界性、单调性、周期性、奇偶性的判定",
+      "order": 10,
+      "definition": "有界性查统一上下界，单调性比较同一区间任意两点。通常的周期函数定义下，平移 $T>0$ 应满足 $D+T=D$，且对每个 $x\\in D$ 保持函数值。判奇偶性先查定义域关于原点对称，再查函数值。\n\n$f(x+T)=f(x),\\quad f(-x)=f(x)\\ \\text{（偶）},\\quad f(-x)=-f(x)\\ \\text{（奇）}$。",
+      "formula": "f(x+T)=f(x),\\quad f(-x)=f(x)\\ \\text{（偶）},\\quad f(-x)=-f(x)\\ \\text{（奇）}"
+    },
+    {
+      "id": "math.fn.composition",
+      "parentId": "math.fn",
+      "title": "复合函数",
+      "order": 30,
+      "definition": "复合函数先算内层、再算外层；定义域由两层共同决定。\n\n$(f\\circ g)(x)=f(g(x)),\\quad D_{f\\circ g}=\\{x\\in D_g:g(x)\\in D_f\\}$。",
+      "formula": "(f\\circ g)(x)=f(g(x)),\\quad D_{f\\circ g}=\\{x\\in D_g:g(x)\\in D_f\\}"
+    },
+    {
+      "id": "math.lim",
+      "parentId": "math.hmath.ch01",
+      "title": "极限",
+      "order": 20,
+      "definition": "",
+      "formula": ""
+    },
+    {
+      "id": "math.lim.concept",
+      "parentId": "math.lim",
+      "title": "极限的概念",
+      "order": 10,
+      "definition": "极限描述沿指定方式趋近时的函数值趋势；趋近有限点、单侧趋近、趋向无穷远分别有不同邻域。这里讨论有限极限，发散到无穷另见无穷大量。\n\n$\\lim_{x\\to a}f(x)=L$，含义是在定义域内让 $x$ 充分接近 $a$ 且 $x\\ne a$ 时，$f(x)$ 可任意接近 $L$。",
+      "formula": "\\begin{gathered}\\lim_{x\\to a}f(x)=L\\\\x\\ne a\\end{gathered}"
+    },
+    {
+      "id": "limits.function",
+      "parentId": "math.lim.concept",
+      "title": "函数极限",
+      "order": 10,
+      "definition": "设 $a$ 是定义域 $D$ 的聚点。有限点的函数极限以去心邻域定义，量词顺序是先给误差，再选邻域，并验证其中所有允许的点。\n\n$\\forall\\varepsilon>0\\ \\exists\\delta>0\\ \\forall x\\in D:\\ 0<|x-a|<\\delta\\Rightarrow|f(x)-L|<\\varepsilon$。",
+      "formula": "\\forall\\varepsilon>0\\ \\exists\\delta>0\\ \\forall x\\in D:\\ 0<|x-a|<\\delta\\Rightarrow|f(x)-L|<\\varepsilon"
+    },
+    {
+      "id": "limits.sides",
+      "parentId": "limits.function",
+      "title": "左右极限",
+      "order": 10,
+      "definition": "分别从 $a$ 左侧和右侧在定义域中趋近。在两侧都有可趋近点的通常内点场景，双侧有限极限存在当且仅当两侧有限极限存在且相同；区间端点用允许方向讨论连续性。\n\n$\\lim_{x\\to a^-}f(x)=\\lim_{x\\to a^+}f(x)=L\\ \\Longrightarrow\\ \\lim_{x\\to a}f(x)=L$。",
+      "formula": "\\lim_{x\\to a^-}f(x)=\\lim_{x\\to a^+}f(x)=L\\ \\Longrightarrow\\ \\lim_{x\\to a}f(x)=L"
+    },
+    {
+      "id": "math.lim.properties",
+      "parentId": "math.lim",
+      "title": "极限的性质",
+      "order": 20,
+      "definition": "有限极限具有唯一性、局部有界性和保号性质。四则法则要求相关极限存在且有限，商的分母极限须非零。若 $f\\le g$ 在足够近的去心邻域成立，则有限极限满足同向非严格不等式。\n\n$\\lim(f\\pm g)=A\\pm B,\\quad\\lim(fg)=AB,\\quad\\lim(f/g)=A/B\\ (B\\ne0)$，其中 $f\\to A$、$g\\to B$。",
+      "formula": "\\begin{gathered}\\lim(f\\pm g)=A\\pm B,\\quad\\lim(fg)=AB,\\quad\\lim(f/g)=A/B\\ (B\\ne0)\\\\f\\to A\\\\g\\to B\\end{gathered}"
+    },
+    {
+      "id": "math.lim.existence",
+      "parentId": "math.lim",
+      "title": "极限的存在准则",
+      "order": 30,
+      "definition": "夹逼法适合已有同极限的上下界。单调有界准则在数列中直接适用；对函数的一侧或无穷远极限，要查对应趋近方向上的局部单调和有界性。\n\n$a_n\\le a_{n+1},\\ a_n\\le M\\ \\Longrightarrow\\ \\lim_{n\\to\\infty}a_n=\\sup_n a_n$，递减且有下界时对偶。",
+      "formula": "a_n\\le a_{n+1},\\ a_n\\le M\\ \\Longrightarrow\\ \\lim_{n\\to\\infty}a_n=\\sup_n a_n"
+    },
+    {
+      "id": "limits.squeeze",
+      "parentId": "math.lim.existence",
+      "title": "夹逼准则",
+      "order": 10,
+      "definition": "同一趋近过程上，若上下界在足够靠近处夹住目标函数，且两个界函数收敛到同一个有限值，则目标函数收敛到该值。\n\n$g(x)\\le f(x)\\le h(x),\\quad \\lim g=\\lim h=L\\ \\Longrightarrow\\ \\lim f=L$。",
+      "formula": "g(x)\\le f(x)\\le h(x),\\quad \\lim g=\\lim h=L\\ \\Longrightarrow\\ \\lim f=L"
+    },
+    {
+      "id": "limits.squeeze.sandwich",
+      "parentId": "limits.squeeze",
+      "title": "夹逼准则 · 使用条件",
+      "order": 10,
+      "definition": "检查同一方向、同一共同有效的去心邻域、不等式方向、以及两个界是否同极限。经取绝对值可构造误差上界；乘负量时不等号方向反转。\n\n$|f(x)-L|\\le r(x),\\quad r(x)\\ge0,\\quad r(x)\\to0\\ \\Longrightarrow\\ f(x)\\to L$。",
+      "formula": "|f(x)-L|\\le r(x),\\quad r(x)\\ge0,\\quad r(x)\\to0\\ \\Longrightarrow\\ f(x)\\to L"
+    },
+    {
+      "id": "math.lim.small",
+      "parentId": "math.lim",
+      "title": "无穷小量",
+      "order": 40,
+      "definition": "无穷小是相对某个趋近过程而言极限为零的变量。有限个同一过程的无穷小之和仍是无穷小；局部有界量乘无穷小仍为无穷小。\n\n$\\alpha(x)\\to0,\\quad |b(x)|\\le M\\ \\Longrightarrow\\ \\alpha(x)b(x)\\to0$。",
+      "formula": "\\alpha(x)\\to0,\\quad |b(x)|\\le M\\ \\Longrightarrow\\ \\alpha(x)b(x)\\to0"
+    },
+    {
+      "id": "math.lim.large",
+      "parentId": "math.lim",
+      "title": "无穷大量",
+      "order": 50,
+      "definition": "在指定趋近过程中，绝对值最终超过任意给定正数时，称为无穷大量。趋向 $+\\infty$ 和 $-\\infty$ 还各自要求最终符号。倒数规则在倒数的定义域上应用。\n\n$|f(x)|\\to\\infty\\Rightarrow 1/f(x)\\to0$；若 $\\alpha(x)\\to0$ 且在指定趋近方向的某个充分小邻域内始终非零，则 $|1/\\alpha(x)|\\to\\infty$。",
+      "formula": "\\begin{gathered}|f(x)|\\to\\infty\\Rightarrow 1/f(x)\\to0\\\\|1/\\alpha(x)|\\to\\infty\\end{gathered}"
+    },
+    {
+      "id": "math.lim.compute",
+      "parentId": "math.lim",
+      "title": "求极限",
+      "order": 60,
+      "definition": "先确定趋近方向和定义域，再判断是否可直接代入。遇未定式时可选因式分解、有理化、夹逼或合法等价替换。用洛必达法则时，应先核实为 $0/0$ 或 $\\infty/\\infty$ 型（分子、分母各趋于正无穷或负无穷）、所需邻域内可导、分母及其导数在所用去心邻域内均非零，以及导数商极限存在（有限或有符号无穷），再使用对应版本。\n\n$\\lim_{x\\to0}\\dfrac{\\sqrt{1+x}-1}{x}=\\lim_{x\\to0}\\dfrac{1}{\\sqrt{1+x}+1}=\\dfrac12$。",
+      "formula": "\\lim_{x\\to0}\\dfrac{\\sqrt{1+x}-1}{x}=\\lim_{x\\to0}\\dfrac{1}{\\sqrt{1+x}+1}=\\dfrac12"
+    },
+    {
+      "id": "math.lim.order",
+      "parentId": "math.lim",
+      "title": "无穷小量阶的比较",
+      "order": 70,
+      "definition": "在同一过程中，设 $\\alpha,\\beta\\to0$，并保证用于比较的分母 $\\beta$ 最终非零。判断依据是比值极限。有限非零常数对应同阶，比值为 $1$ 时是等价。\n\n$\\alpha/\\beta\\to0\\Rightarrow\\alpha=o(\\beta)$；$\\alpha/\\beta\\to c,\\ c\\ne0$ 且有限表示同阶；$|\\alpha/\\beta|\\to\\infty$ 表示 $\\alpha$ 相对 $\\beta$ 为低阶。",
+      "formula": "\\begin{gathered}\\alpha/\\beta\\to0\\Rightarrow\\alpha=o(\\beta)\\\\\\alpha/\\beta\\to c,\\ c\\ne0\\\\|\\alpha/\\beta|\\to\\infty\\end{gathered}"
+    },
+    {
+      "id": "limits.equivalent",
+      "parentId": "math.lim.order",
+      "title": "等价无穷小",
+      "order": 10,
+      "definition": "两个无穷小的比值趋于 $1$ 时称等价。替换通常用于乘积或商中的因子，并核对分母的非零条件和适用趋近过程。和差若首项抵消，须重新分析误差或用更高阶展开。复核例采用零点的标准 Taylor 展开，只用于展示抵消。\n\n$x\\to0:\\ \\sin x\\sim x,\\quad 1-\\cos x\\sim x^2/2,\\quad \\ln(1+x)\\sim x$。",
+      "formula": "x\\to0:\\ \\sin x\\sim x,\\quad 1-\\cos x\\sim x^2/2,\\quad \\ln(1+x)\\sim x"
+    },
+    {
+      "id": "limits.continuity",
+      "parentId": "math.hmath.ch01",
+      "title": "函数的连续性",
+      "order": 30,
+      "definition": "在定义域的聚点处，点连续要求该点有定义，且沿定义域趋近的极限等于该点值。定义域中的孤立点按相对定义域的连续性定义自动连续。区间连续指各内点连续，纳入区间的端点按相应单侧连续处理。\n\n$\\lim_{x\\to a}f(x)=f(a)$；在区间端点可分别使用 $\\lim_{x\\to a^+}f(x)=f(a)$ 或 $\\lim_{x\\to b^-}f(x)=f(b)$。",
+      "formula": "\\begin{gathered}\\lim_{x\\to a}f(x)=f(a)\\\\\\lim_{x\\to a^+}f(x)=f(a)\\\\\\lim_{x\\to b^-}f(x)=f(b)\\end{gathered}"
+    },
+    {
+      "id": "math.cont.concept",
+      "parentId": "limits.continuity",
+      "title": "连续性的概念",
+      "order": 10,
+      "definition": "若函数在定义域内点 $a$ 连续，则输入增量趋零时输出增量也趋零。两侧均可趋近时，等价于左右极限都存在并同为点值。\n\n$\\lim_{\\Delta x\\to0}\\bigl[f(a+\\Delta x)-f(a)\\bigr]=0$，其中 $a+\\Delta x$ 在定义域内。",
+      "formula": "\\lim_{\\Delta x\\to0}\\bigl[f(a+\\Delta x)-f(a)\\bigr]=0"
+    },
+    {
+      "id": "math.cont.breaks",
+      "parentId": "limits.continuity",
+      "title": "间断点及其分类",
+      "order": 20,
+      "definition": "在两侧均可趋近的局部场景，先确认该点不连续或缺少点值，再分类。两侧有限极限均存在的间断属于第一类；相等且点值缺失或不同为可去间断，两极限不同为跳跃间断。至少一侧无有限极限属于第二类，常见表现有无穷发散和振荡。\n\n$L_-=L_+=L$ 时，给缺失点补值可得到连续延拓；若原点已有不同值，把该点改为 $L$ 可消除间断。",
+      "formula": "L_-=L_+=L"
+    },
+    {
+      "id": "math.cont.rules",
+      "parentId": "limits.continuity",
+      "title": "连续性的运算与性质",
+      "order": 30,
+      "definition": "两个函数在同一点连续时，和、差、积仍连续；商还需分母点值非零。若内层 $g$ 在 $a$ 连续、外层 $F$ 在 $g(a)$ 连续，且附近的复合表达式有定义，则复合连续。即使内层在附近反复取到 $g(a)$，结论仍成立。\n\n$f,g$ 在 $a$ 连续且 $g(a)\\ne0\\Rightarrow f/g$ 在 $a$ 连续；复合情况下 $\\lim_{x\\to a}F(g(x))=F(g(a))$。",
+      "formula": "\\begin{gathered}g(a)\\ne0\\quad\\text{（商的连续性条件）}\\\\\\lim_{x\\to a}F(g(x))=F(g(a))\\end{gathered}"
+    },
+    {
+      "id": "math.cont.closed",
+      "parentId": "limits.continuity",
+      "title": "闭区间上连续函数的性质",
+      "order": 40,
+      "definition": "实函数在非空闭有界区间连续时有界并取得最大、最小值，且取到任意两个函数值之间的所有值。特别地，端点值异号时存在内点零点。这里的存在性结论本身不保证唯一。\n\n$\\exists x_m,x_M\\in[a,b]\\ \\forall x\\in[a,b]:\\ f(x_m)\\le f(x)\\le f(x_M)$；若 $a<b$ 且 $f(a)f(b)<0$，则 $\\exists c\\in(a,b):f(c)=0$。",
+      "formula": "\\begin{gathered}\\exists x_m,x_M\\in[a,b]\\ \\forall x\\in[a,b]:\\ f(x_m)\\le f(x)\\le f(x_M)\\\\a<b\\\\f(a)f(b)<0\\\\\\exists c\\in(a,b):f(c)=0\\end{gathered}"
+    }
+  ],
+  "edges": [
+    {
+      "id": "rel.limits.function.math.cont.concept",
+      "sourceId": "limits.function",
+      "targetId": "math.cont.concept",
+      "kind": "related"
+    },
+    {
+      "id": "rel.limits.sides.math.cont.breaks",
+      "sourceId": "limits.sides",
+      "targetId": "math.cont.breaks",
+      "kind": "related"
+    },
+    {
+      "id": "rel.math.cont.concept.math.cont.breaks",
+      "sourceId": "math.cont.concept",
+      "targetId": "math.cont.breaks",
+      "kind": "related"
+    },
+    {
+      "id": "rel.math.fn.composition.math.cont.rules",
+      "sourceId": "math.fn.composition",
+      "targetId": "math.cont.rules",
+      "kind": "related"
+    },
+    {
+      "id": "rel.math.fn.concept.limits.function",
+      "sourceId": "math.fn.concept",
+      "targetId": "limits.function",
+      "kind": "related"
+    },
+    {
+      "id": "rel.math.fn.criteria.math.cont.closed",
+      "sourceId": "math.fn.criteria",
+      "targetId": "math.cont.closed",
+      "kind": "related"
+    },
+    {
+      "id": "rel.math.lim.compute.limits.equivalent",
+      "sourceId": "math.lim.compute",
+      "targetId": "limits.equivalent",
+      "kind": "related"
+    },
+    {
+      "id": "rel.math.lim.existence.math.lim.compute",
+      "sourceId": "math.lim.existence",
+      "targetId": "math.lim.compute",
+      "kind": "related"
+    },
+    {
+      "id": "rel.math.lim.properties.math.lim.compute",
+      "sourceId": "math.lim.properties",
+      "targetId": "math.lim.compute",
+      "kind": "related"
+    },
+    {
+      "id": "rel.math.lim.small.math.lim.large",
+      "sourceId": "math.lim.small",
+      "targetId": "math.lim.large",
+      "kind": "related"
+    },
+    {
+      "id": "rel.math.lim.small.math.lim.order",
+      "sourceId": "math.lim.small",
+      "targetId": "math.lim.order",
+      "kind": "related"
+    }
+  ]
+}

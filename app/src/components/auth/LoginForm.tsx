@@ -8,7 +8,16 @@ export default function LoginForm() {
     event.preventDefault(); if (busy) return;
     const data = new FormData(event.currentTarget); setBusy(true); setError("");
     try {
-      const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: data.get("username"), password: data.get("password"), next: new URLSearchParams(location.search).get("next") }) });
+      const query = new URLSearchParams(location.search);
+      if (query.get("mode") === "account-notes") {
+        const legacy = await fetch("/api/auth/logout", { method: "POST" });
+        if (!legacy.ok && legacy.status !== 401) throw new Error("无法退出旧会话，请重试。");
+        const account = await fetch("/api/v1/auth/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: data.get("username"), password: data.get("password") }) });
+        if (!account.ok) throw new Error("账号登录失败，请重试。");
+        location.assign("/notes");
+        return;
+      }
+      const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: data.get("username"), password: data.get("password"), next: query.get("next") }) });
       const result = await response.json(); if (!response.ok) throw new Error(result.error || "登录失败，请重试"); location.assign(result.next);
     } catch (e) { setError(e instanceof Error ? e.message : "网络异常，请重试"); setBusy(false); }
   }

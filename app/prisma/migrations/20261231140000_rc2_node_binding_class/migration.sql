@@ -1,0 +1,1 @@
+ALTER TABLE "KnowledgeNode" ADD COLUMN "bindingClass" TEXT NOT NULL DEFAULT 'KNOWLEDGE' CHECK ("bindingClass" IN ('KNOWLEDGE', 'DIRECTORY'));

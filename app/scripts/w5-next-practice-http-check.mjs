@@ -480,6 +480,18 @@ try{
     return {id:a.id,token:session.accessToken};
   };
   const device1=await login();
+  const device2History=await login();
+  const historyPath='practice/attempts?limit=1';
+  const firstHistoryPage=await call('GET',historyPath,200,device1);
+  assert.equal(firstHistoryPage.items.length,1);
+  assert.equal(typeof firstHistoryPage.nextCursor,'string');
+  assert.deepEqual(await call('GET',historyPath,200,device2History),firstHistoryPage);
+  const nextHistoryPage=await call('GET',historyPath+'&cursor='+firstHistoryPage.nextCursor,200,device2History);
+  assert.ok(nextHistoryPage.items[0].id>firstHistoryPage.items[0].id);
+  assert.ok(firstHistoryPage.items.every(item=>!('answers' in item)&&!('items' in item)));
+  assert.deepEqual(await call('GET',historyPath,200,b),{items:[],nextCursor:null});
+  await call('GET',historyPath+'&cursor=invalid',400,device2History);
+  await call('GET','practice/attempts?limit=51',400,device2History);
   const sheet={subjectId:'math',nodeIds:['math-limits'],contentTypes:['MISTAKES'],
     assets:{mistakeIds:['w5-selected-1']}};
   const graph='knowledge/personal-assets?subjectId=math';
@@ -552,17 +564,30 @@ try{
   assert.deepEqual(await call('GET',sourceImagePath,200,device3),w3AttachmentBytes);
   const startOne=()=>call('POST',path+'attempts',201,a,{setId:one.id,setRevision:1});
   const firstOld=await startOne(), secondOld=await startOne();
+  const oldSetPath=path+'sets/'+one.id;
+  const rebuild={expectedRevision:1,subjectId:batchBody.subjectId,catalogVersion:batchBody.catalogVersion};
+  assert.equal((await call('GET',oldSetPath+'/status',200,a)).expired,false);
   const revisionDb=new DatabaseSync(auth);
   try {
     assert.equal(revisionDb.prepare("UPDATE AccountMistake SET revision=2 WHERE userId=? AND id='w5-selected-1'").run(a.id).changes,1);
   } finally { revisionDb.close(); }
   await call('POST',path+'attempts',409,a,{setId:one.id,setRevision:1});
+  const expired=await call('GET',oldSetPath+'/status',200,a);
+  assert.equal(expired.reason,'QUESTION_REVIEW_REQUIRED');
+  assert.equal(expired.sources[0].sourceId,'w5-selected-1');
+  await call('GET',oldSetPath+'/status',404,b);
+  await call('POST',oldSetPath+'/recompose',404,b,rebuild);
+  await call('POST',oldSetPath+'/recompose',409,a,rebuild);
   const selection={...batchBody,mistakeIds:['w5-selected-1']};
   await call('POST',batchPath,409,a,selection);
   const revisionTwo={...reviewBody('w5-selected-1',publicUnits),sourceRevision:2};
   const approvalKey=randomUUID();
   const secondReview=await call('POST',reviewPath,201,a,revisionTwo,approvalKey);
-  const latest=await call('POST',batchPath,201,a,selection);
+  const rebuildKey=randomUUID();
+  const latest=await call('POST',oldSetPath+'/recompose',201,a,rebuild,rebuildKey);
+  assert.notEqual(latest.id,one.id);
+  assert.deepEqual(await call('POST',oldSetPath+'/recompose',201,a,rebuild,rebuildKey),latest);
+  await call('POST',oldSetPath+'/recompose',409,a,{...rebuild,expectedRevision:2},rebuildKey);
   assert.equal(latest.items[0].source.revision,2);
   const current=await call('POST',path+'attempts',201,a,{setId:latest.id,setRevision:1});
   await Promise.all([call('POST',path+'attempts/'+firstOld.id+'/submission',200,a,{expectedRevision:1}),

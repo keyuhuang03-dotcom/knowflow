@@ -45,6 +45,24 @@ const routes = Object.entries(spec.paths).flatMap(([path, methods]) =>
       pattern: new RegExp('^' + path.replace('{id}', '([\\w-]+)') + '$'),
     })))
 routes.push({
+  method: 'GET',
+  operation: { operationId: 'getPracticeSetStatus' } as Operation,
+  pattern: /^\/api\/v1\/practice\/sets\/([\w-]+)\/status$/,
+}, {
+  method: 'POST',
+  operation: {
+    operationId: 'recomposePracticeSet',
+    requestBody: { content: { 'application/json': { schema: {
+      type: 'object', required: ['expectedRevision', 'subjectId', 'catalogVersion'],
+      properties: {
+        expectedRevision: { type: 'integer', minimum: 1 },
+        subjectId: { type: 'string', minLength: 1, maxLength: 128 },
+        catalogVersion: { type: 'string', minLength: 1, maxLength: 128 },
+      },
+    } } } },
+  } as Operation,
+  pattern: /^\/api\/v1\/practice\/sets\/([\w-]+)\/recompose$/,
+}, {
   method: 'POST',
   operation: {
     operationId: 'abandonPracticeAttempt',
@@ -124,6 +142,8 @@ type Attempt = {
   id: string; revision: number; status: 'IN_PROGRESS' | 'SUBMITTED' | 'ABANDONED'
   setId: string; setRevision: number; items: Item[]; answers: Answer[]
   autoGrades?: AutoGrade[]
+  createdAt?: string
+  submittedAt?: string
   abandonedAt?: string
   security?: SecurityTag
 }
@@ -198,6 +218,7 @@ export type PracticeHandlerDependencies = {
   select: (owner: string, input: PracticeInput) => Item[] | null
   selectMistakes?: (owner: string, subjectId: string, catalogVersion: string, ids: string[]) => Item[] | null
   listPracticeSets?: (owner: string) => PracticeSet[]
+  listAttempts?: (owner: string, after: string, limit: number) => Pick<Attempt, 'id' | 'setId' | 'setRevision' | 'revision' | 'status' | 'createdAt' | 'submittedAt'>[]
   loadMaterialSet?: (owner: string, materialSetId: string, revision: number) => MaterialPracticeSnapshot | null
   resolveAttachment?: (owner: string, id: string) => unknown
   transaction?: <T>(work: () => T) => T
@@ -287,7 +308,7 @@ function mapMaterialQuestion(material: MaterialPracticeSnapshot, question: Mater
  * supplies the owner and this file never reads an identity from the body.
  */
 export function createPracticeHandler({
-  stores, select, selectMistakes, listPracticeSets = () => [], loadMaterialSet, resolveAttachment = () => false,
+  stores, select, selectMistakes, listPracticeSets = () => [], listAttempts, loadMaterialSet, resolveAttachment = () => false,
   transaction = work => work(), download, afterCreateExport, returnMistake, activeProtection, currentMistakeRevision, figureDigest,
 }: PracticeHandlerDependencies) {
   const { sets, setHeads, attempts, exports, grades, operations, exportInputs, references } = stores
@@ -306,14 +327,16 @@ export function createPracticeHandler({
   const validFigures = (owner: string, review: QuestionReview) =>
     review.blocks?.every(block => block.kind !== 'image' || review.figures?.some(figure =>
       figure.id === block.value && figure.sha256 === figureDigest?.(owner, block.value)))
-  const hasCurrentReview = (owner: string, set: PracticeSet) => set.items.every(item => {
+  const hasCurrentItemReview = (owner: string, set: PracticeSet, item: Item) => {
     if (item.source.kind !== 'mistake') return true
     if (currentMistakeRevision && currentMistakeRevision(owner, item.source.id) !== item.source.revision) return false
     const review = approvedReview(reviewsOf(owner), item.source)
     const reference = references.get(setReference(owner, set.id, set.revision, item.id)) as Reference | undefined
     return Boolean(review && validFigures(owner, review) && JSON.stringify(review.blocks) === JSON.stringify(item.blocks) &&
       review.referenceText === reference?.text)
-  })
+  }
+  const hasCurrentReview = (owner: string, set: PracticeSet) =>
+    set.items.every(item => hasCurrentItemReview(owner, set, item))
   const itemProtected = (protection: ActivePracticeProtection, item: Pick<Item, 'id' | 'blocks' | 'source'>) => {
     if (item.source?.kind === 'mistake' &&
       (protection.mistakeIds.has(item.source.id) || protection.mistakeIds.has(item.id))) return true
@@ -449,6 +472,20 @@ export function createPracticeHandler({
 
   return async (request: Request, owner: string): Promise<Response> => {
     const url = new URL(request.url)
+    if (request.method === 'GET' && url.pathname === '/api/v1/practice/attempts') {
+      const cursor = url.searchParams.get('cursor') ?? ''
+      const rawLimit = url.searchParams.get('limit') ?? '20'
+      if (!/^(?:[1-9]|[1-4][0-9]|50)$/.test(rawLimit) ||
+          (url.searchParams.has('cursor') && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(cursor)) ||
+          [...url.searchParams.keys()].some(key => !['limit', 'cursor'].includes(key) || url.searchParams.getAll(key).length !== 1)) {
+        return send(invalid())
+      }
+      if (!listAttempts) return send(failure(503, 'SERVICE_UNAVAILABLE'))
+      const limit = Number(rawLimit)
+      const rows = listAttempts(owner, cursor, limit + 1)
+      const items = rows.slice(0, limit)
+      return send(success(200, { items, nextCursor: rows.length > limit ? items.at(-1)?.id : null }))
+    }
     if (url.pathname === '/api/v1/practice/question-reviews') {
       if (request.method === 'GET') {
         const protectedIds = protectionFor(owner).mistakeIds
@@ -462,7 +499,8 @@ export function createPracticeHandler({
     const id = route.pattern.exec(url.pathname)?.[1] ?? ''
     const op = route.operation.operationId
     const revisionParam = url.searchParams.get('revision')
-    if (op === 'getPracticeSet' && revisionParam !== null &&
+    if (op === 'recomposePracticeSet' && url.search) return send(invalid())
+    if ((op === 'getPracticeSet' || op === 'getPracticeSetStatus') && revisionParam !== null &&
       (!/^[1-9]\d*$/.test(revisionParam) || !Number.isSafeInteger(Number(revisionParam)))) return send(invalid())
     const requestedRevision = revisionParam === null ? undefined : Number(revisionParam)
     let input: PracticeInput = {}
@@ -494,6 +532,7 @@ export function createPracticeHandler({
               .filter(set => hasCurrentReview(owner, set)).map(publicSet) })
           case 'composePracticeSet':
           case 'composePracticeSetFromMistakes':
+          case 'recomposePracticeSet':
           case 'composePracticeSetFromMaterial':
           case 'getPracticeSet':
           case 'revisePracticeSet':
@@ -640,6 +679,38 @@ export function createPracticeHandler({
           case 'getPracticeSet':
             reply = set ? (isTrusted(set) ? success(200, set) : reviewRequired()) : missing()
             break
+          case 'getPracticeSetStatus': {
+            if (!set) { reply = missing(); break }
+            const trusted = isTrusted(set)
+            const sources = set.items.filter(item => !trusted || !hasCurrentItemReview(owner, set, item))
+              .map(item => ({ id: item.id, kind: item.source.kind, sourceId: item.source.id, revision: item.source.revision }))
+            const reason = set.deletedAt ? 'SET_DELETED' : sources.length ? 'QUESTION_REVIEW_REQUIRED' : null
+            reply = success(200, { id: set.id, revision: set.revision, expired: reason !== null, reason, sources })
+            break
+          }
+          case 'recomposePracticeSet': {
+            if (!set) { reply = missing(); break }
+            if (set.deletedAt) { reply = failure(409, 'INVALID_STATE'); break }
+            if (set.revision !== input.expectedRevision) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            const ids = set.items.map(item => item.source.id)
+            if (!selectMistakes || !ids.length || new Set(ids).size !== ids.length ||
+                set.items.some(item => item.source.kind !== 'mistake')) { reply = reviewRequired(); break }
+            const items = selectMistakes(owner, input.subjectId as string, input.catalogVersion as string, ids)
+            if (items === null) { reply = failure(409, 'REVISION_CONFLICT'); break }
+            if (items.length !== ids.length || items.some((item, index) =>
+              item.source.kind !== 'mistake' || item.source.id !== ids[index])) { reply = missing(); break }
+            const checked = reviewed(owner, items)
+            if (!checked) { reply = reviewRequired(); break }
+            const created: PracticeSet = {
+              id: randomUUID(), revision: 1, title: set.title, items: checked.items, security: 'reviewed-mistake-v1',
+            }
+            putSet(owner, created)
+            for (const seed of checked.references) {
+              references.set(setReference(owner, created.id, created.revision, seed.itemId), seed)
+            }
+            reply = success(201, created)
+            break
+          }
           case 'revisePracticeSet': {
             if (!set) { reply = missing(); break }
             if (!isTrusted(set)) { reply = reviewRequired(); break }
@@ -719,7 +790,7 @@ export function createPracticeHandler({
             if (!hasCurrentReview(owner, source)) { reply = reviewRequired(); break }
             const created: Attempt = {
               id: randomUUID(), setId: input.setId as string, setRevision: input.setRevision as number,
-              revision: 1, status: 'IN_PROGRESS', items: source.items.map(publicItem), answers: [],
+              revision: 1, status: 'IN_PROGRESS', items: source.items.map(publicItem), answers: [], createdAt: new Date().toISOString(),
               security: source.security,
             }
             attempts.set(scope(owner, created.id), created)
@@ -792,7 +863,7 @@ export function createPracticeHandler({
                 })
               }
               next = {
-                ...advancing, status: 'SUBMITTED', answers: submitted,
+                ...advancing, status: 'SUBMITTED', answers: submitted, submittedAt: new Date().toISOString(),
                 autoGrades: [...(attempt.autoGrades ?? []), ...autoGrades],
               }
             }

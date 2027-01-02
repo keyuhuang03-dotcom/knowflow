@@ -89,7 +89,7 @@ export function returnPracticeMistake(w3Path: string, w4Path: string, input: Mis
       const valid = new Set(catalog.map(row => row.node_id))
       if (scope.nodeIds.some(id => !valid.has(id))) return reject(409, 'CATALOG_SCOPE_INVALID')
     } finally { catalogDb.close() }
-    const node = db.prepare('SELECT id FROM KnowledgeNode WHERE id=? AND subjectId=? AND catalogArchived=0')
+    const node = db.prepare('SELECT id FROM KnowledgeNode WHERE id=? AND subjectId=? AND catalogArchived=0 AND bindingClass=\'KNOWLEDGE\'')
     if (scope.nodeIds.some(id => !node.get(id, scope.subjectId))) return reject(409, 'CATALOG_SCOPE_INVALID')
     if (existing) {
       // Do not overwrite existing note/work/source/revision/links or revive deleted assets.

@@ -2,7 +2,7 @@ name: KnowFlow CI
 
 on:
   pull_request:
-    branches: [main, develop/competition]
+    branches: [main, develop/competition, codex/rc2-v7-archive-handoff]
   push:
     branches: [main, develop/competition, codex/w5-shared-backend]
 

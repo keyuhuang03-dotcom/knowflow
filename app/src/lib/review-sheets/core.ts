@@ -1,3 +1,4 @@
+import { projectMistakeStem } from "./mistake-stem";
 import { createHash } from "node:crypto";
 
 export const REVIEW_SHEET_MAX_TITLE = 180;
@@ -53,6 +54,7 @@ export interface ReviewSheetBlock {
   type: "DEFINITION" | "FORMULA" | "PERSONAL_UNDERSTANDING" | "NOTE" | "MISTAKE";
   nodeId: string;
   body: string;
+  images?: ReviewNoteImage[];
   assetId?: string;
   revision?: number;
   title?: string;
@@ -105,9 +107,11 @@ export interface ReviewCatalogNode {
   definition: string;
   formula: string;
 }
+export interface ReviewNoteImage { attachmentId: string; sha256: string; mimeType: string }
 export interface ReviewNoteSource {
   id: string; revision: number; title: string | null; body: string;
   createdAt: string; linkedNodeIds: string[];
+  images?: ReviewNoteImage[];
 }
 export interface ReviewUnderstandingSource {
   id: string; revision: number; nodeId: string; body: string; createdAt: string;
@@ -116,6 +120,7 @@ export interface ReviewMistakeSource {
   id: string; revision: number; title: string; content: string;
   userNote: string | null; createdAt: string; linkedNodeIds: string[];
   answer?: ReviewSheetAnswer;
+  images?: ReviewNoteImage[];
 }
 export interface ReviewSheetSource {
   subjectId: string;
@@ -334,6 +339,7 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
         add({
           id: `note:${note.id}`, type: "NOTE", nodeId: node.id, assetId: note.id, revision: note.revision,
           ...(note.title?.trim() ? { title: note.title.trim() } : {}), body: note.body, linkedNodeIds: note.linkedNodeIds,
+          ...(note.images?.length ? { images: note.images } : {}),
         });
       }
     }
@@ -343,11 +349,14 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
       for (const mistake of linked) {
         if (placedMistakes.has(mistake.id)) continue;
         placedMistakes.add(mistake.id);
+        const stem = projectMistakeStem(mistake.content);
+        if (!stem) throw new ReviewSheetFailure(422, "REVIEW_SHEET_SELECTION_INVALID", "该错题缺少可安全导出的结构化题干");
         const number = ++questionNumber;
         const block: ReviewSheetBlock = {
           id: `mistake:${mistake.id}`, type: "MISTAKE", nodeId: node.id, assetId: mistake.id,
-          revision: mistake.revision, title: mistake.title, body: mistake.content, linkedNodeIds: mistake.linkedNodeIds,
+          revision: mistake.revision, title: mistake.title, body: stem, linkedNodeIds: mistake.linkedNodeIds,
           questionNumber: number,
+          ...(mistake.images?.length ? { images: mistake.images } : {}),
         };
         if (types.has("MISTAKE_REASONS")) {
           if (nonblank(mistake.userNote)) block.personalReason = mistake.userNote;
@@ -356,6 +365,9 @@ export function compileReviewSheet(source: ReviewSheetSource, selection: ReviewS
         if (types.has("ANSWERS_AND_EXPLANATIONS")) {
           const answer = mistake.answer && (nonblank(mistake.answer.originalAnswer) || nonblank(mistake.answer.explanation)) ? mistake.answer : undefined;
           if (answer) {
+            if (!nonblank(answer.explanation)) {
+              warnings.push({ code: "MISSING_ANSWER_OR_EXPLANATION", message: "该错题暂无已确认解析", nodeId: node.id, assetId: mistake.id });
+            }
             textLength += answer.originalAnswer.length + answer.explanation.length;
             if (selection.answerPlacement === "AFTER_EACH_QUESTION") block.answer = answer;
             else answerAppendix.push({ questionNumber: number, assetId: mistake.id, nodeId: node.id, ...answer });
